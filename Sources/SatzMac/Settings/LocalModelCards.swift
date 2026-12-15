@@ -29,6 +29,15 @@ struct LocalModelCards: View {
         }
         let recommended = LocalCatalog.recommended(supported: supported)
         VStack(alignment: .leading, spacing: 8) {
+            Text(de("Mit „Lokal“ bleibt die Aufnahme auf diesem Mac. ", en: "With Local, audio stays on this Mac. ")
+                 + Self.cleanupDestination(preferences))
+                .font(Typography.text(13))
+                .foregroundStyle(theme.inkOnCard)
+                .fixedSize(horizontal: false, vertical: true)
+            if preferences.cleansText {
+                Button(de("Aufräumen ausschalten", en: "Turn off cleanup")) { preferences.cleansText = false }
+                    .buttonStyle(.outlineCompact)
+            }
             heading(de("Deine Modelle", en: "Your models"))
             if sections.yours.isEmpty {
                 Text(de("Noch keins. Klick unten ein Modell an, dann lädt satz es.", en: "None yet. Click a model below and satz downloads it."))
@@ -52,10 +61,6 @@ struct LocalModelCards: View {
                               recommended: id == recommended, narrow: narrow)
                 }
             }
-            Text(de("Läuft auf diesem Mac, ohne Internet und kostenlos.", en: "Runs on this Mac, offline and free."))
-                .font(Typography.text(12))
-                .foregroundStyle(theme.inkSecondary)
-                .padding(.top, 4)
         }
         .task {
             guard !isSnapshot else { return }
@@ -65,6 +70,25 @@ struct LocalModelCards: View {
         .task(id: preferences.spokenLanguage) {
             if !isSnapshot { await local.check(ModelCatalog.apple, language: preferences.spokenLanguage) }
         }
+    }
+
+    /// The chosen server can be on another computer even for Ollama or LM Studio.
+    /// Show just its host, never a path, credentials or other address details.
+    static func cleanupDestination(_ preferences: Preferences) -> String {
+        guard preferences.cleansText else { return de("Aufräumen ist aus.", en: "Text cleanup is off.") }
+        let provider = preferences.cleanupProvider(for: .local)
+        if provider == .apple {
+            return de("Apple räumt den Text auf diesem Mac auf.", en: "Apple cleans up the text on this Mac.")
+        }
+        var name = provider.name
+        if provider.hasAddress {
+            let address = provider.address(preferences.cleanupAddress(for: provider))
+            guard let url = CleanupAddress.url(address), let host = url.host else {
+                return de("Zum Aufräumen fehlt eine gültige Adresse.", en: "Cleanup needs a valid address.")
+            }
+            name += CleanupAddress.isThisComputer(url) ? de(" auf diesem Mac", en: " on this Mac") : " (\(host))"
+        }
+        return de("Zum Aufräumen gehen Text und Wortschatz an \(name).", en: "Cleanup sends text and vocabulary to \(name).")
     }
 
     private func heading(_ text: String) -> some View {

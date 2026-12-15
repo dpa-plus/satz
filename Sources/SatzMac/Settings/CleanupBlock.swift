@@ -46,6 +46,13 @@ struct CleanupBlock: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, -6)
                 .padding(.bottom, 10)
+            if preferences.provider == .local && preferences.cleansText {
+                Text(LocalModelCards.cleanupDestination(preferences))
+                    .font(Typography.text(13))
+                    .foregroundStyle(theme.inkOnCard)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 10)
+            }
             // On, but it cannot work: said in the switch's words. Dictations
             // paste the original meanwhile, with the card's notice.
             if preferences.cleansText, let missing {

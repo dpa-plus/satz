@@ -222,14 +222,17 @@ final class Preferences {
     /// provider if it can (its key is there), else OpenRouter with a key,
     /// else Apple's model on this Mac.
     var cleanupProvider: CleanupProvider {
-        get {
-            cleanupProviderChoice ?? CleanupProvider.standard(
-                transcription: provider,
-                hasOpenRouterKey: defaults != nil && Secrets.exists(for: .openRouter),
-                appleAvailable: defaults != nil && AppleCleanup.isAvailable
-            )
-        }
+        get { cleanupProvider(for: provider) }
         set { cleanupProviderChoice = newValue }
+    }
+
+    /// Settings previews where the text would go before the user switches.
+    func cleanupProvider(for transcription: Provider) -> CleanupProvider {
+        cleanupProviderChoice ?? CleanupProvider.standard(
+            transcription: transcription,
+            hasOpenRouterKey: defaults != nil && Secrets.exists(for: .openRouter),
+            appleAvailable: defaults != nil && AppleCleanup.isAvailable
+        )
     }
 
     /// The model for a cleanup provider, as stored; empty for Ollama and LM

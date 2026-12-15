@@ -22,6 +22,8 @@ button:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 /* A caption under a box, as the one under the provider. */
 .box + .hint:not(:empty) { padding-top: 8px; }
+.local-cleanup, #cleanup-destination { overflow-wrap: anywhere; }
+.local-cleanup button { display: block; margin-top: 6px; }
 button.accent { background: var(--accent); color: var(--ground); border-color: var(--accent); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; }
 /* Never wider than the box: a long word pushed its × out of reach. */

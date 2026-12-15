@@ -6,7 +6,8 @@ import { hasCleanMode, keyPages, microsoftHost, microsoftRegions, providers, typ
 import { HISTORY_LIMITS, KEEP_ALL } from '../core/historyLimits'
 import { cleanupLevels, levelChange, levelInstructions, levelTexts, systemPrompt, trySample, type CleanupLevel } from '../core/cleanup'
 import {
-  chosenModel, cleanupMissing, cleanupNeeds, cleanupProviderLabel, cleanupProviderOrder, cleanupProviders, cleanupSwitchRow, usableAddress, type CleanupProviderId,
+  chosenModel, cleanupBase, cleanupMissing, cleanupNeeds, cleanupProviderLabel, cleanupProviderOrder, cleanupProviders, cleanupSwitchRow,
+  defaultCleanupProvider, isOnThisComputer, usableAddress, type CleanupProviderId,
 } from '../core/cleanupProviders'
 import { averageChars, estimate, factsLine, menuTitle, tryLine, type Price, type Sample } from '../core/cleanupEstimate'
 import { LoadAfterBlur } from './deferredLoad'
@@ -131,6 +132,53 @@ function select<T extends string>(value: T, options: [T, string][], onChange: (v
   return s
 }
 
+// A model can be saved on Tab. Update the switch in place so the field or
+// menu the user just moved to keeps focus and any text already typed.
+function providerSwitch(id: string, wording: () => ReturnType<typeof switchRow>, activate: () => void) {
+  const initial = wording()
+  if (!initial) return { rows: [], refresh: () => {} }
+  const row = el('div', { className: 'row switch-provider' })
+  const label = el('span', { className: 'grow' })
+  const use = el('button', { id, className: 'accent' })
+  use.onclick = () => { if (wording()?.button) activate() }
+  const refresh = (state = wording()) => {
+    if (!state || (label.textContent === state.text && use.textContent === (state.button ?? ''))) return
+    label.textContent = state.text
+    use.textContent = state.button ?? ''
+    row.replaceChildren(label, ...(state.button ? [use] : []))
+  }
+  refresh(initial)
+  return { rows: [row], refresh }
+}
+
+// Preview the destination after switching, including the automatic provider
+// change. Looking at another cleanup provider does not change that destination.
+function localCleanupDestination() {
+  const p = info.prefs
+  const provider = p.provider === 'local' ? info.cleanup.inUse : p.cleanupProvider ?? defaultCleanupProvider('local')
+  const entry = cleanupProviders[provider]
+  const base = cleanupBase(provider, p.cleanupAddresses?.[provider])
+  if (!base) return t('Zum Aufräumen fehlt eine gültige Adresse.', 'Cleanup needs a valid address.')
+  let name = entry.name[p.language]
+  if (entry.addressKind !== 'fixed') {
+    name += isOnThisComputer(base) ? t(' auf diesem Computer', ' on this computer') : ` (${new URL(base).hostname})`
+  }
+  return t(`Zum Aufräumen gehen Text und Wortschatz an ${name}.`, `Cleanup sends text and vocabulary to ${name}.`)
+}
+
+function localCaption() {
+  const notice = el('div', { className: 'hint local-cleanup', id: 'local-cleanup' },
+    t('Mit „Lokal“ bleibt die Aufnahme auf diesem Computer.', 'With Local, audio stays on this computer.'))
+  if (info.prefs.cleansText) {
+    const off = el('button', { id: 'turn-off-cleanup', className: 'compact', textContent: t('Aufräumen ausschalten', 'Turn off cleanup') })
+    off.onclick = () => update({ cleansText: false })
+    notice.append(' ', localCleanupDestination(), off)
+  } else {
+    notice.append(' ', t('Aufräumen ist aus.', 'Text cleanup is off.'))
+  }
+  return notice
+}
+
 function render() {
   const p = info.prefs
   // Everything in the provider box is about the provider shown, and is kept for it.
@@ -207,11 +255,17 @@ function render() {
   const modelField = el('input', { type: 'text', id: 'model', className: 'grow', value: p.models[provider] ?? '', placeholder: defaults[provider] })
   // Saved on Return, or quietly when the field is left: drawing the page
   // again right then closed the model menu the user had just opened.
+  let modelSave = 0
   const saveModel = (redraw: boolean) => {
+    const revision = ++modelSave
     const id = modelField.value.trim()
     typingModel = false
     if (redraw) update({ models: { ...p.models, [provider]: id } })
-    else satz.invoke('settings:update', { models: { ...p.models, [provider]: id } }).then(next => { info.prefs = next })
+    else satz.invoke('settings:update', { models: { ...p.models, [provider]: id } }).then(next => {
+      if (revision !== modelSave || document.getElementById('model') !== modelField) return
+      p.models = info.prefs.models = next.models
+      switching.refresh()
+    })
   }
   modelField.onchange = () => saveModel(false)
   modelField.onkeydown = event => {
@@ -255,24 +309,14 @@ function render() {
     v => { editingKey = false; typingModel = false; keyProblem = ''; wantsKeyFocus = false; shownProvider = v; load() }, t('Anbieter', 'Provider'), 'provider')
   // Where dictations go while another provider is shown, and the one way to change that.
   // The button only once the provider has what it needs (a key, for Microsoft a region, for Local a model on this computer).
-  const needs = providerNeeds(provider, {
-    hasKey: isLocal ? info.local.models.some(model => model.id === info.local.inUse && model.state.kind === 'ready') : info.hasKey,
-    customBaseURL: p.customBaseURL, model: p.models[provider] ?? '', microsoftRegion: p.microsoftRegion, microsoftEndpoint: p.microsoftEndpoint,
-  })
-  const switching = switchRow(provider, p.provider, p.language, needs)
-  const switchRows: HTMLElement[] = []
-  if (switching) {
-    const parts: HTMLElement[] = [el('span', { className: 'grow', textContent: switching.text })]
-    if (switching.button) {
-      const use = el('button', { id: 'use-provider', className: 'accent', textContent: switching.button })
-      use.onclick = () => { editingKey = false; update({ provider }) }
-      parts.push(use)
-    }
-    switchRows.push(el('div', { className: 'row switch-provider' }, ...parts))
-  }
+  const switching = providerSwitch('use-provider', () => switchRow(provider, p.provider, p.language,
+    providerNeeds(provider, {
+      hasKey: isLocal ? info.local.models.some(model => model.id === info.local.inUse && model.state.kind === 'ready') : info.hasKey,
+      customBaseURL: p.customBaseURL, model: modelField.value, microsoftRegion: p.microsoftRegion, microsoftEndpoint: p.microsoftEndpoint,
+    })), () => { editingKey = false; update({ provider }) })
   const providerBox = el('div', { className: 'box' },
     el('div', { className: 'row' }, el('span', { className: 'grow', textContent: t('Anbieter', 'Provider') }), providerMenu),
-    ...switchRows,
+    ...switching.rows,
     ...(isLocal ? [] : [
       keyRow,
       ...keyHelp,
@@ -280,7 +324,6 @@ function render() {
       ...(provider === 'custom' ? [] : [el('div', { className: 'row' }, el('span', { textContent: t('Modell', 'Model') }), modelMenu), facts]),
       ...(showsModelField ? [el('div', { className: 'row' }, el('span', { textContent: provider === 'custom' ? t('Modell', 'Model') : t('Modell-ID', 'Model ID') }), modelField)] : []),
     ]))
-  const localCaption = isLocal ? [el('div', { className: 'hint', textContent: t('Läuft auf diesem Computer, ohne Internet und kostenlos.', 'Runs on this computer, offline and free.') })] : []
   if (provider === 'custom') {
     const url = el('input', { type: 'text', id: 'custom-url', className: 'grow', value: p.customBaseURL, placeholder: 'https://…/v1' })
     url.onchange = () => update({ customBaseURL: url.value.trim() })
@@ -406,7 +449,7 @@ function render() {
   try { if (active && typeof active.selectionStart === 'number') caret = [active.selectionStart, active.selectionEnd ?? active.selectionStart] } catch { /* no selection here */ }
   app.replaceChildren(
     section(t('Kurzbefehl', 'Shortcut'), shortcut, shortcutNote),
-    section(t('Anbieter', 'Provider'), providerBox, ...localCaption, ...(isLocal ? localCards() : []), ...(keyProblem ? [el('div', { className: 'error', textContent: keyProblem })] : []),
+    section(t('Anbieter', 'Provider'), providerBox, ...(isLocal ? [localCaption(), ...localCards()] : []), ...(keyProblem ? [el('div', { className: 'error', textContent: keyProblem })] : []),
       ...(keyNote ? [el('div', { className: 'error', id: 'key-state', textContent: keyNote })] : [])),
     section(t('Wortschatz', 'Vocabulary'), el('div', { className: 'box' }, words)),
     section(t('Ersetzungen', 'Replacements'), replacementBox),
@@ -439,8 +482,8 @@ function cleanupSection(): HTMLElement {
   const entry = cleanupProviders[provider]
   // While Ollama is still being asked, its model is not missing yet.
   const known = (installed: Installed | null | undefined) => (installed?.state === 'loading' ? undefined : installed?.models)
-  const needsOf = (id: CleanupProviderId, hasKey: boolean, installed: Installed | null | undefined) => cleanupNeeds(id, {
-    hasKey, address: p.cleanupAddresses?.[id], model: p.cleanupModels?.[id], installed: known(installed),
+  const needsOf = (id: CleanupProviderId, hasKey: boolean, installed: Installed | null | undefined, model = p.cleanupModels?.[id]) => cleanupNeeds(id, {
+    hasKey, address: p.cleanupAddresses?.[id], model, installed: known(installed),
   }).filter(need => need !== 'model' || installed?.state !== 'loading')
 
   // The switch, and what keeps the provider in use from working while it is on.
@@ -452,10 +495,7 @@ function cleanupSection(): HTMLElement {
     el('div', { className: 'hint', id: 'cleanup-original-note', textContent: t('Ein Sprachmodell überarbeitet den Text, bevor satz ihn einfügt. ', 'A language model edits the text before satz pastes it. ')
       + ((p.historyLimit ?? 50) === 0 ? t('Der Verlauf ist aus: das Original wird nicht aufbewahrt.', 'History is off: the original is not kept.')
         : t('Das Original bleibt im Verlauf.', 'The original stays in the history.')) }))
-  const missing = p.cleansText
-    ? cleanupMissing(needsOf(c.inUse, c.inUseHasKey, c.inUse === provider ? c.installed : c.inUseInstalled), p.cleanupLevel === 'custom' && !(promptDraft ?? p.cleanupPrompt).trim(), language)
-    : null
-  if (missing) toggleBox.append(el('div', { className: 'error', id: 'cleanup-missing', textContent: missing }))
+  if (p.provider === 'local' && p.cleansText) toggleBox.append(el('div', { className: 'hint', id: 'cleanup-destination', textContent: localCleanupDestination() }))
 
   // How much: four presets and the user's own prompt.
   const levelBox = el('div', { className: 'box' })
@@ -498,16 +538,12 @@ function cleanupSection(): HTMLElement {
   const inUseMark = provider === c.inUse
     ? [el('span', { className: 'provider-in-use', id: 'cleanup-in-use' }, el('span', { className: 'dot', ariaHidden: 'true' }), t('In Benutzung', 'In use'))] : []
   const providerBox = el('div', { className: 'box' }, el('div', { className: 'row' }, el('span', { className: 'grow', textContent: t('Anbieter', 'Provider') }), ...inUseMark, providerMenu))
-  const switching = cleanupSwitchRow(provider, c.inUse, language, needsOf(provider, c.hasKey, c.installed))
-  if (switching) {
-    const parts: HTMLElement[] = [el('span', { className: 'grow', textContent: switching.text })]
-    if (switching.button) {
-      const use = el('button', { id: 'use-cleanup-provider', className: 'accent', textContent: switching.button })
-      use.onclick = () => { editingCleanupKey = false; update({ cleanupProvider: provider }) }
-      parts.push(use)
-    }
-    providerBox.append(el('div', { className: 'row switch-provider' }, ...parts))
-  }
+  const modelField = el('input', { type: 'text', id: 'cleanup-model-id', className: 'grow', value: p.cleanupModels?.[provider] ?? '',
+    placeholder: provider === 'azure' ? t('Name der Bereitstellung', 'Deployment name') : entry.defaultModel || t('Modell', 'Model') })
+  const switching = providerSwitch('use-cleanup-provider',
+    () => cleanupSwitchRow(provider, c.inUse, language, needsOf(provider, c.hasKey, c.installed, modelField.value)),
+    () => { editingCleanupKey = false; update({ cleanupProvider: provider }) })
+  providerBox.append(...switching.rows)
   if (entry.account) {
     const keyRow = el('div', { className: 'row' })
     if (editingCleanupKey || !c.hasKey) {
@@ -557,14 +593,20 @@ function cleanupSection(): HTMLElement {
   const estimateFor = (model: string) => estimate({ provider, model, level: p.cleanupLevel, vocabulary: p.words, customPrompt: prompt, avgChars, livePrice: c.prices[model], samples: c.samples[model] })
   const listed = entry.lists ? (c.installed?.models ?? []) : entry.models.map(model => model.id)
   const current = chosenModel(provider, p.cleanupModels?.[provider], c.installed?.models)
+  let modelSave = 0
   const saveModel = (id: string, redraw: boolean) => {
+    const revision = ++modelSave
     typingCleanupModel = false
     const change = { cleanupModels: { ...p.cleanupModels, [provider]: id } }
     if (redraw) update(change)
-    else satz.invoke('settings:update', change).then(next => { info.prefs = next; dropStaleTry() })
+    else satz.invoke('settings:update', change).then(next => {
+      if (revision !== modelSave || document.getElementById('cleanup-model-id') !== modelField) return
+      p.cleanupModels = info.prefs.cleanupModels = next.cleanupModels
+      switching.refresh()
+      refreshModelNotes()
+      dropStaleTry()
+    })
   }
-  const modelField = el('input', { type: 'text', id: 'cleanup-model-id', className: 'grow', value: p.cleanupModels?.[provider] ?? '',
-    placeholder: provider === 'azure' ? t('Name der Bereitstellung', 'Deployment name') : entry.defaultModel || t('Modell', 'Model') })
   modelField.onchange = () => saveModel(modelField.value.trim(), false)
   modelField.onkeydown = event => {
     if (event.key === 'Enter') saveModel(modelField.value.trim(), true)
@@ -587,10 +629,29 @@ function cleanupSection(): HTMLElement {
   if (typedOnly || typingCleanupModel || (current !== '' && !inList)) {
     providerBox.append(el('div', { className: 'row' }, el('span', { textContent: typedOnly ? t('Modell', 'Model') : t('Modell-ID', 'Model ID') }), modelField))
   }
-  const down = entry.lists && c.installed?.state === 'down'
-  const facts = down ? (provider === 'ollama' ? t('Ollama läuft nicht. ollama.com', 'Ollama is not running. ollama.com') : t('LM Studio läuft nicht.', 'LM Studio is not running.'))
-    : current ? factsLine(estimateFor(current), language) : ''
-  if (facts) providerBox.append(el('div', { className: 'hint', id: 'cleanup-facts', textContent: facts }))
+  // The missing-model warning is for the provider in use, the estimate for
+  // the one shown. Both can change when a model is saved without a redraw.
+  let warning: HTMLElement | undefined, estimateNote: HTMLElement | undefined
+  const refreshModelNotes = () => {
+    warning?.remove()
+    estimateNote?.remove()
+    const missing = p.cleansText
+      ? cleanupMissing(needsOf(c.inUse, c.inUseHasKey, c.inUse === provider ? c.installed : c.inUseInstalled), p.cleanupLevel === 'custom' && !(promptDraft ?? p.cleanupPrompt).trim(), language)
+      : null
+    if (missing) {
+      warning = el('div', { className: 'error', id: 'cleanup-missing', textContent: missing })
+      toggleBox.append(warning)
+    }
+    const down = entry.lists && c.installed?.state === 'down'
+    const model = chosenModel(provider, p.cleanupModels?.[provider], c.installed?.models)
+    const facts = down ? (provider === 'ollama' ? t('Ollama läuft nicht. ollama.com', 'Ollama is not running. ollama.com') : t('LM Studio läuft nicht.', 'LM Studio is not running.'))
+      : model ? factsLine(estimateFor(model), language) : ''
+    if (facts) {
+      estimateNote = el('div', { className: 'hint', id: 'cleanup-facts', textContent: facts })
+      providerBox.append(estimateNote)
+    }
+  }
+  refreshModelNotes()
 
   const title = (text: string) => el('h3', { className: 'subhead', textContent: text })
   return section(t('Aufräumen', 'Cleanup'), toggleBox, title(t('Stärke', 'How much')), levelBox, title(t('Anbieter', 'Provider')), providerBox, title(t('Ausprobieren', 'Try it')), tryBox())

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { defaultCleanupProvider } from '../src/core/cleanupProviders'
+import type { Provider } from '../src/core/transcriber'
 
 /*
  * Codex bug hunt, third pass, on the Settings page (src/renderer/settings.ts)
@@ -83,12 +85,13 @@ let tries: { args: unknown[]; resolve(value: unknown): void; reject(error: unkno
 const listeners = new Map<string, (value: unknown) => void>()
 
 function info(shownProvider: unknown, shownCleanup: unknown) {
-  const shown = typeof shownCleanup === 'string' ? shownCleanup : String(prefs.cleanupProvider)
+  const inUse = prefs.cleanupProvider ?? defaultCleanupProvider(prefs.provider as Provider)
+  const shown = typeof shownCleanup === 'string' ? shownCleanup : String(inUse)
   return {
     prefs: structuredClone(prefs),
     history: [],
     cleanup: {
-      inUse: prefs.cleanupProvider, shown, hasKey: true, inUseHasKey: true, prices: {}, samples: {},
+      inUse, shown, hasKey: true, inUseHasKey: true, prices: {}, samples: {},
       installed: shown === 'ollama' ? { state: 'ok', models: ['qwen3.8:8b'] } : null, inUseInstalled: null,
     },
     shown: typeof shownProvider === 'string' ? shownProvider : prefs.provider, hasKey: true, wayland: false, platform: 'linux', startAtLogin: false, spokenLanguage: 'en',
@@ -389,4 +392,121 @@ test('MS3-02: switching the history off or on changes the line at once', async (
   assert.match(note(), /History is off: the original is not kept\./)
   await choose('history-limit', '10')
   assert.match(note(), /The original stays in the history\./)
+})
+
+// MARK: - Local speech and the actual destination of cleanup
+
+test('Local names the text destination while browsing and in use, and one click turns off only cleanup', async () => {
+  for (const language of ['en', 'de']) {
+    await open({ language, cleanupProvider: 'anthropic' })
+    await choose('provider', 'local')
+    assert.match(textOf(byId('local-cleanup')!), /Anthropic/)
+    assert.equal(prefs.provider, 'openrouter')
+    assert.equal(calls('settings:update').length, 0)
+    await open({ provider: 'local', language, cleanupProvider: 'anthropic' })
+    await choose('cleanup-provider', 'ollama')
+    const line = textOf(byId('local-cleanup')!)
+    assert.match(line, language === 'en' ? /audio.*computer/i : /aufnahme.*computer/i)
+    assert.match(line, language === 'en' ? /text.*vocabulary/i : /text.*wortschatz/i)
+    assert.match(line, /Anthropic/)
+    assert.doesNotMatch(line, /Ollama/)
+    assert.match(textOf(byId('cleanup-destination')!), /Anthropic/)
+    await press('turn-off-cleanup')
+    assert.deepEqual(calls('settings:update'), [['settings:update', { cleansText: false }]])
+    assert.equal(prefs.cleanupProvider, 'anthropic')
+    assert.equal(prefs.provider, 'local')
+    assert.equal(byId('cleans-text')!.checked, false)
+    assert.equal(byId('turn-off-cleanup'), undefined)
+    assert.doesNotMatch(textOf(byId('local-cleanup')!), /Anthropic/)
+  }
+})
+
+test('Local identifies the cleanup server by host, even for Ollama on a different computer', async () => {
+  await open({ provider: 'local', cleanupProvider: 'ollama', cleanupAddresses: { ollama: 'http://office.lan:11434/private-path' } })
+  assert.match(textOf(byId('local-cleanup')!), /office\.lan/)
+  assert.doesNotMatch(textOf(byId('local-cleanup')!), /private-path/)
+  await open({ provider: 'local', cleanupProvider: 'lmstudio' })
+  assert.match(textOf(byId('local-cleanup')!), /LM Studio.*this computer/)
+})
+
+test('while browsing Local the automatic destination anticipates the switch from Groq', async () => {
+  await open({ provider: 'groq', cleanupProvider: null })
+  await choose('provider', 'local')
+  assert.match(textOf(byId('local-cleanup')!), /OpenRouter/)
+  assert.doesNotMatch(textOf(byId('local-cleanup')!), /Groq/)
+  assert.equal(prefs.provider, 'groq')
+  assert.equal(prefs.cleanupProvider, null)
+  assert.equal(calls('settings:update').length, 0)
+})
+
+// MARK: - Provider readiness when a model is saved on focus loss
+
+test('leaving Custom model shows or hides Use without replacing the address field or switching providers', async () => {
+  await open({ customBaseURL: 'http://localhost:9000/v1' })
+  await choose('provider', 'custom')
+  const address = byId('custom-url')!
+  address.focus()
+  assert.equal(byId('use-provider'), undefined)
+  await choose('model', ' whisper-1 ')
+  assert.deepEqual(prefs.models, { custom: 'whisper-1' })
+  assert.equal(byId('use-provider')?.textContent, 'Use Custom')
+  assert.equal(byId('custom-url'), address)
+  assert.equal(fake.activeElement, address)
+  assert.equal(prefs.provider, 'openrouter')
+  await choose('model', '   ')
+  assert.equal(byId('use-provider'), undefined)
+  assert.match(page(), /Enter the model first/)
+  await choose('model', 'local-asr')
+  await press('use-provider')
+  assert.equal(prefs.provider, 'custom')
+  assert.equal(byId('use-provider'), undefined)
+})
+
+test('leaving the cleanup model updates Custom and Azure switches without relying on Return', async () => {
+  for (const provider of ['custom', 'azure']) {
+    await open({ cleanupAddresses: { [provider]: 'https://example.org/v1' } })
+    await choose('cleanup-provider', provider)
+    assert.equal(byId('use-cleanup-provider'), undefined)
+    await choose('cleanup-model-id', 'deployment')
+    assert.ok(byId('use-cleanup-provider'))
+    await choose('cleanup-model-id', '')
+    assert.equal(byId('use-cleanup-provider'), undefined)
+    assert.equal(prefs.cleanupProvider, 'openrouter')
+  }
+})
+
+test('the active cleanup model warning also follows the saved model on Tab', async () => {
+  await open({ cleanupProvider: 'custom', cleanupAddresses: { custom: 'https://example.org/v1' } })
+  assert.match(textOf(byId('cleanup-missing')!), /Enter the model first/)
+  await choose('cleanup-model-id', 'first')
+  assert.equal(byId('cleanup-missing'), undefined)
+  await choose('cleanup-model-id', '')
+  assert.match(textOf(byId('cleanup-missing')!), /Enter the model first/)
+  assert.equal(byId('cleanup-facts'), undefined)
+})
+
+test('a late Custom model acknowledgement cannot bring back a cleared model on Escape', async () => {
+  await open({ customBaseURL: 'http://localhost:9000/v1' })
+  await choose('provider', 'custom')
+  const bridge = (globalThis as unknown as { window: { satz: { invoke: (channel: string, ...args: unknown[]) => Promise<unknown> } } }).window.satz
+  const real = bridge.invoke
+  let release: (() => void) | undefined
+  bridge.invoke = (channel, ...args) => {
+    const reply = real(channel, ...args)
+    if (channel !== 'settings:update' || release) return reply
+    return new Promise(resolve => { release = () => { void reply.then(resolve) } })
+  }
+  try {
+    await choose('model', 'first')
+    await choose('model', '')
+    assert.ok(release)
+    release()
+    await settle()
+    assert.equal(byId('use-provider'), undefined)
+    const field = byId('model')!
+    field.value = 'typing again'
+    ;(field.onkeydown as (event: {key: string}) => void)({ key: 'Escape' })
+    assert.equal(byId('model')?.value, '')
+    assert.equal(byId('use-provider'), undefined)
+  } finally { bridge.invoke = real }
 })
