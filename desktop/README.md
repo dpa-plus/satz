@@ -98,7 +98,11 @@ Lizenzen der Modelle, die satz lädt (keines wird mitgeliefert): Parakeet TDT 0.
 
 ## Einfügen und die Zwischenablage
 
-Der Text kommt auf die Zwischenablage, Strg+V wird an das Fenster geschickt, in dem das Diktat begann (vorher nach vorn geholt, falls du inzwischen woanders warst), und eine Sekunde später wird die Zwischenablage in jeder Form zurückgegeben, in der sie vorlag, aber nur, solange sie noch nichts als das Transkript enthält: Was du inzwischen kopiert hast, bleibt. Eine Sekunde, nicht weniger: Eine beschäftigte App (Word, ein Remote-Desktop, eine VM) nahm Strg+V, nachdem die alte Zwischenablage schon zurück war, und fügte diese ein. Aufeinanderfolgende Einfügungen geben die Zwischenablage von vor allen zurück, es sei denn, du hast dazwischen etwas kopiert: Dann kommt diese zurück (`src/main/clipboardHandback.ts`). Wo keine Taste gesendet werden kann oder das Fenster weg ist, bleibt der Text auf der Zwischenablage.
+satz merkt sich beim Start des Diktats das aktive Fenster und unter Windows nach Möglichkeit auch das Textfeld. Bei *Rückgängig* bleibt dieses Ziel erhalten. Wenn du dagegen ein verworfenes Diktat über das Tray zurückholst, wählt satz das jetzt aktive Ziel. Lässt sich das ursprüngliche Fenster oder Textfeld nicht mehr auswählen oder antwortet die Windows-Fenstererkennung nicht, bleibt der Text zum manuellen Einfügen auf der Zwischenablage.
+
+Nach Strg+V lässt satz der Ziel-App 2,5 Sekunden Zeit, die Zwischenablage zu lesen. Erst danach gibt satz den vorherigen Inhalt samt Formatierung zurück. Was du inzwischen kopiert hast, bleibt. Mit *Text in der Zwischenablage behalten* bleibt stattdessen dein Diktat zum erneuten Einfügen verfügbar. Direkt aufeinanderfolgende Diktate warten mit dem Einfügen aufeinander. Beim Beenden wartet satz noch ausstehende Einfügungen ab.
+
+Der Eintrag *Eingefügt* im Verlauf zeigt, dass satz die Tastenkombination gesendet hat. Ob die App den Text übernommen hat, kann satz unter Windows und Linux nicht sicher erkennen. Ist das Feld leer geblieben, kannst du das Diktat bei eingeschaltetem Verlauf dort erneut kopieren.
 
 ## Linux und Wayland
 
@@ -106,7 +110,7 @@ Wayland (der Standard von Ubuntu) lässt keine App die Tastatur beobachten oder 
 
 - **Kurzbefehl:** Die rechte Strg-Taste zweimal geht, wenn der Benutzer die Tastaturgeräte lesen darf: `sudo usermod -aG input $USER`, dann ab- und wieder anmelden. Ohne das legst du in den Systemeinstellungen ein Tastenkürzel an, das `satz --toggle` ausführt.
 - **Einfügen:** Läuft [ydotool](https://github.com/ReimuNotMoe/ydotool) (`ydotoold`), fügt satz von selbst ein. Ohne es geht der Text auf die Zwischenablage, und die Karte sagt „Auf der Zwischenablage. Mit Strg+V einfügen.“
-- **Terminals:** Wayland zeigt satz gar kein Fenster, deshalb kann es ein Terminal nicht von jeder anderen App unterscheiden und sendet Strg+V, das GNOME Terminal, Console und Ähnliche nicht als Einfügen annehmen. Nichts geht verloren: Jedes Diktat steht im Verlauf, und mit eingeschaltetem *Text in der Zwischenablage behalten* bleibt der Text für Strg+Umschalt+V von Hand auf der Zwischenablage. Unter X11 kennt satz das Terminal und sendet Strg+Umschalt+V selbst.
+- **Terminals:** Wayland zeigt satz gar kein Fenster, deshalb kann es ein Terminal nicht von jeder anderen App unterscheiden und sendet Strg+V, das GNOME Terminal, Console und Ähnliche nicht als Einfügen annehmen. Bei eingeschaltetem Verlauf kannst du das Diktat dort erneut kopieren. Mit *Text in der Zwischenablage behalten* bleibt es für Strg+Umschalt+V auf der Zwischenablage. Unter X11 kennt satz das Terminal und sendet Strg+Umschalt+V selbst.
 - Die Karte läuft über XWayland, den einzigen Weg, wie ein Fenster oben bleiben und seinen Platz wählen kann. Das Startskript `satz` kümmert sich darum und um die Sandbox von Chromium (siehe `build/after-pack.cjs`).
 
 ### Programme, die satz unter Linux aufruft

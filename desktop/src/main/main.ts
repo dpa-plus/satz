@@ -15,7 +15,7 @@ import { decodeWAV, encodeWAV, resample } from '../core/wav'
 import { CardWindow } from './card'
 import { startKeyboard, type Keyboard } from './keyboard'
 import { makeDelivery } from './delivery'
-import { deliver, isWayland } from './paste'
+import { deliver, isWayland, leaveOnClipboard } from './paste'
 import { FileSource, MicHub, MicRecorder } from './recorder'
 import { Store } from './store'
 import { MediaPause, systemPlayers } from './media'
@@ -28,7 +28,7 @@ import { machineName } from './localFiles'
 import { SpeedTests } from './speedTests'
 import { foreground } from './foreground'
 import { Cleaner, cleanupState, cleanupTryState, cleanupView, type CleanupRun, type CleanupSettings } from './cleanup'
-import { flushHandback } from './clipboardHandback'
+import { nativeClipboardText, flushHandback } from './clipboardHandback'
 import { releaseAsset, type UpdateFetch } from '../core/updates'
 import { Updates } from './updates'
 import { LogFile } from './logFile'
@@ -142,7 +142,7 @@ async function start() {
   ipcMain.on('rec:lost', (_e, id: number) => { if (id === recordingRequest) hub.lost() })
 
   const delivered: string[] = []
-  // The window the text is for: noted when the dictation starts.
+  // The window the text is for: noted on start and on Restore from the tray.
   const windows = foreground(log)
   let target: Promise<string | null> = Promise.resolve(null)
 
@@ -175,14 +175,18 @@ async function start() {
     return state === 'downloading' || state === 'preparing' ? de('Modell lädt noch', 'Model still loading') : de('Modell fehlt', 'Model missing')
   }
   let keyboard: Keyboard | null = null
+  let quitting = false
 
   // Test mode runs in the test VMs; the history shows what it heard.
   const deliverInto = makeDelivery({
     records: testMode && !realPasteInTest,
     windows,
     paste: deliver,
-    keyTap: terminal => keyboard?.paste(terminal),
-    writeClipboard: text => clipboard.writeText(text),
+    keyTap: terminal => {
+      if (!keyboard) throw new Error('keyboard unavailable')
+      keyboard.paste(terminal)
+    },
+    writeClipboard: leaveOnClipboard,
     keepsOnClipboard: () => store.prefs.keepsOnClipboard,
     addHistory: (text, pasted, cleanup) => store.addHistory(text, pasted, cleanup),
     delivered: text => { delivered.push(text); historyChanged() },
@@ -339,7 +343,11 @@ async function start() {
   }
   const doubleTap = new DoubleTap(() => session.press(), () => session.release())
   keyboard = await startKeyboard({
-    trigger: (down: boolean) => (down ? doubleTap.keyDown(true) : doubleTap.keyUp(true)),
+    trigger: down => {
+      if (quitting) return
+      if (down) doubleTap.keyDown(true)
+      else doubleTap.keyUp(true)
+    },
     other: () => doubleTap.keyDown(false),
     // Where Escape could not be taken as a shortcut (Wayland), and Escape
     // with right Ctrl held (hold mode), which the plain shortcut does not see.
@@ -360,7 +368,7 @@ async function start() {
     tray.setToolTip(trayTooltip(app.getVersion(), problem, shortcutWords(keyboard?.shortcutWorks ?? false, store.prefs.language), store.prefs.language))
     const recent: Electron.MenuItemConstructorOptions[] = store.history.slice(0, 4).map(entry => ({
       label: entry.text.length > 60 ? entry.text.slice(0, 57) + '…' : entry.text,
-      click: () => { clipboard.writeText(entry.text) },
+      click: () => { clipboard.writeText(nativeClipboardText(entry.text)) },
     }))
     const menu = Menu.buildFromTemplate([
       ...(problem ? [{ label: de(`Nicht bereit: ${problem}`, `Not ready: ${problem}`), click: openSettings }, { type: 'separator' as const }] : []),
@@ -432,7 +440,7 @@ async function start() {
   }
   ipcMain.handle('history:get', () => ({ entries: store.history, limit: store.prefs.historyLimit, language: store.prefs.language, persistenceIssue: store.persistenceIssue }))
   ipcMain.handle('history:remove', (_e, id: string) => { const result = store.removeHistory(id); historyChanged(result); return result })
-  ipcMain.handle('history:copy', (_e, text: string) => { clipboard.writeText(text) })
+  ipcMain.handle('history:copy', (_e, text: string) => { clipboard.writeText(nativeClipboardText(text)) })
   ipcMain.handle('history:set-limit', (_e, limit: number) => { const result = store.setHistoryLimit(limit); historyChanged(result); return result })
   ipcMain.handle('history:open-settings', () => openSettings())
   ipcMain.handle('history:open', () => openHistory())
@@ -520,16 +528,18 @@ async function start() {
     refreshTray()
     return store.prefs
   })
-  // Quitting in the middle of a dictation plays the paused music again, and
-  // a clipboard still due back after a paste comes back now: quit within
-  // that second, the transcript stayed on it in place of what was copied.
-  let quitting = false
+  // A second Quit must not skip the wait for already finished dictations.
+  // Keep the keyboard sender alive until the last pending paste is out.
+  let readyToQuit = false
   app.on('before-quit', event => {
+    if (readyToQuit) return
+    event.preventDefault()
     if (quitting) return
     quitting = true
-    event.preventDefault()
-    keyboard?.stop()
-    void Promise.allSettled([mediaPause.quitting(), flushHandback()]).finally(() => app.quit())
+    void Promise.allSettled([mediaPause.quitting(), deliverInto.drain().finally(flushHandback)]).finally(() => {
+      readyToQuit = true
+      try { keyboard?.stop() } finally { app.quit() }
+    })
   })
   // For the provider shown, which need not be the one in use.
   ipcMain.handle('settings:store-key', (_e, key: string, asked: unknown) => {
@@ -640,6 +650,7 @@ async function start() {
   // happened. Set last, once everything it opens exists; the starts that
   // came while satz was starting are handled now, in order.
   secondStart = argv => {
+    if (quitting) return
     if (argv.includes('--toggle')) void cardIsReady.then(() => session.toggle())
     else if (argv.includes('--settings')) openSettings()
     // satz's own entry at login beside one the user made: nothing was asked for.

@@ -22,6 +22,10 @@ export interface Foreground {
    * known.
    */
   current(): Promise<string | null>
+  /** Windows must not fall through to a blind paste when the helper fails. */
+  readonly requiresTarget?: boolean
+  /** Read-only check after clipboard preparation, without stealing focus. */
+  stillFocused?(target: string): Promise<boolean>
   /** Brings the window back to the front. False if it is gone or will not come. */
   restore(target: string): Promise<boolean>
   /**
@@ -233,14 +237,10 @@ function parts(target: string): { window: string; field: string | null } {
   return at < 0 ? { window: target, field: null } : { window: target.slice(0, at), field: target.slice(at + 1) }
 }
 
-/**
- * The helper's answers to "field" that say the field is not back. Anything
- * else it might say ("error …") is the helper failing, not the field.
- */
-const NOT_BACK = new Set(['gone', 'refused', 'noedit', 'lost', 'busy'])
-
 export class WindowsForeground implements Foreground {
-  constructor(private log: (message: string) => void, private helper = new PowerShellHelper(SCRIPT, 'window helper', log)) {}
+  readonly requiresTarget = true
+
+  constructor(private log: (message: string) => void, private helper: Pick<PowerShellHelper, 'ask' | 'prepare'> = new PowerShellHelper(SCRIPT, 'window helper', log)) {}
 
   private ask(command: string): Promise<string> {
     return this.helper.ask(command, 3000)
@@ -253,31 +253,32 @@ export class WindowsForeground implements Foreground {
     // The field too: the window alone let the text go into whichever field
     // of it had the keyboard by the time the text came.
     const field = await this.ask(`capture ${window}`).catch(() => null)
-    return field !== null && RUNTIME_ID.test(field) ? `${window}${FIELD}${field}` : window
+    // "none" is an explicit window-only result (e.g. a terminal). A
+    // timeout, busy helper or malformed result is not that answer.
+    if (field === 'none') return window
+    return field !== null && RUNTIME_ID.test(field) ? `${window}${FIELD}${field}` : null
   }
 
   async restore(target: string) {
-    // No answer at all: the helper is down, which was logged where it failed.
-    // A helper that cannot answer is no reason to hold the text back.
     const answer = await this.ask(`focus ${parts(target).window}`).catch(() => null)
-    if (answer === null) return true
-    if (answer !== 'ok') this.log(`window helper: ${answer}`)
-    return answer === 'ok' || answer.startsWith('error')
+    if (answer !== null && answer !== 'ok') this.log(`window helper: ${answer}`)
+    return answer === 'ok'
   }
 
   async restoreField(target: string) {
     const { field } = parts(target)
     if (field === null) return true
     const answer = await this.ask(`field ${field}`).catch(() => null)
-    // The helper itself down or failing: as for the window, no reason to
-    // hold the text back. But a field that is gone, will not take the
-    // keyboard back or takes no text now gets no Ctrl+V: it went to a button
-    // or another field instead, and counted as pasted. Nor does an app that
-    // does not answer: it took Ctrl+V once it woke, after the clipboard was
-    // handed back, and pasted that.
-    if (answer === 'ok' || answer === null) return true
-    this.log(`window helper: text field ${answer}`)
-    return !NOT_BACK.has(answer)
+    if (answer !== null && answer !== 'ok') this.log(`window helper: text field ${answer}`)
+    return answer === 'ok'
+  }
+
+  async stillFocused(target: string) {
+    const { window, field } = parts(target)
+    // Reading the field may itself wait for a busy application. Check the
+    // foreground window last, in case the user switched apps during the wait.
+    if (field !== null && await this.ask(`capture ${window}`).catch(() => null) !== field) return false
+    return await this.ask('current').catch(() => null) === window
   }
 
   /** Windows terminals take Ctrl+V. */
@@ -315,6 +316,10 @@ export class X11Foreground implements Foreground {
       return (await this.current()) === window
     }
     return false
+  }
+
+  async stillFocused(window: string) {
+    return await this.current() === window
   }
 
   async isTerminal(window: string) {

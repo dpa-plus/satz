@@ -99,7 +99,12 @@ async function dictate(text: string, whileWriting: (edge: EdgeWindow) => void, s
   const deliverInto = makeDelivery({
     records: false,
     windows,
-    paste: async (value, keyTap) => { clipboard = value; keyTap(); return { pasted: true } },
+    paste: async (value, keyTap, _keep, _log, verify) => {
+      clipboard = value
+      if (verify && !(await verify())) return { pasted: false }
+      keyTap()
+      return { pasted: true }
+    },
     keyTap: () => edge.ctrlV(clipboard),
     writeClipboard: value => { clipboard = value },
     keepsOnClipboard: () => false,
@@ -160,14 +165,12 @@ test('VM-02: a field that will not take the keyboard back, and one that takes no
   assert.deepEqual(readOnly.history, [['read-only field', false]])
 })
 
-test('VM-02: every answer of the helper that says the field is not back keeps the text on the clipboard; a failing helper holds nothing back', async () => {
+test('VM-02: only the helper confirming the field is back allows a paste', async () => {
   const restoreField = (answer: string) => new WindowsForeground(() => {}, helperAnswering(line => (line.startsWith('field') ? answer : 'ok'))).restoreField('1001|42.1001.11')
   for (const answer of ['gone', 'refused', 'noedit', 'lost', 'busy']) assert.equal(await restoreField(answer), false, answer)
   assert.equal(await restoreField('ok'), true)
-  // The UI Automation part did not compile, or the helper broke: as for the
-  // window, a helper that cannot tell is no reason to hold the text back.
-  assert.equal(await restoreField('error no text fields'), true)
-  assert.equal(await restoreField('error helper stopped'), true)
+  assert.equal(await restoreField('error no text fields'), false)
+  assert.equal(await restoreField('error helper stopped'), false)
 })
 
 test('VM-02: no text field when the dictation began (a button, a terminal, an app that does not say): the window alone is checked, as before', async () => {
@@ -186,9 +189,9 @@ test('VM-02: the target stays one string for main.ts; the window step asks for t
   assert.equal(target, '1001|42.1001.11')
   assert.equal(await windows.restore(target!), true)
   assert.ok(edge.commands.includes('focus 1001'), edge.commands.join(', '))
-  // An answer that is not a runtime id is no field (an older helper said "ok" to anything).
+  // A malformed answer is not an explicit window-only result.
   const odd = new WindowsForeground(() => {}, helperAnswering(line => (line === 'current' ? '1001' : 'ok 42 with spaces')))
-  assert.equal(await odd.current(), '1001')
+  assert.equal(await odd.current(), null)
 })
 
 test('VM-02: the C# goes through a double-quoted here-string and Windows PowerShell\'s C# 5 compiler, and may fail without taking the window helper along', () => {

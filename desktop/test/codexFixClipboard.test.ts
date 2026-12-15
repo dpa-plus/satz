@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import Module from 'node:module'
 import { afterEach, test } from 'node:test'
-import { ClipboardBackupError, ClipboardHandback, flushHandback, registerHandback, type ClipboardPort } from '../src/main/clipboardHandback'
+import { nativeClipboardText, ClipboardBackupError, ClipboardHandback, flushHandback, registerHandback, type ClipboardPort } from '../src/main/clipboardHandback'
 import { makeDelivery } from '../src/main/delivery'
 import { deferred, disposeAll, flush, phase, settle, setup as sessionSetup } from './sessionHarness'
 
@@ -329,4 +329,100 @@ test('paste.ts: a clipboard that really is empty is empty again afterwards', asy
   await flushHandback()
   assert.equal(board.content, ':')
   assert.equal(board.calls.at(-1), 'clear')
+})
+
+test('A user copy during the final focus check never goes to the field, and the draft can be recovered', async () => {
+  const board = electronClipboard({ items: [new Item({ 'text/plain': 'old clipboard' })] })
+  const { deliver, leaveOnClipboard } = loadPaste(board.clipboard)
+  const checked = deferred<boolean>()
+  const inserted: string[] = []
+  const route = makeDelivery({
+    records: false,
+    windows: { restore: async () => true, isTerminal: async () => false, stillFocused: () => checked.promise },
+    paste: deliver, keyTap: () => { inserted.push(board.text) }, writeClipboard: leaveOnClipboard,
+    keepsOnClipboard: () => false, addHistory() {}, delivered() {}, log() {}, sleep: async () => {},
+  })
+  const { session, sources } = sessionSetup(['draft'], { deliver: text => route(text, Promise.resolve('window')) })
+  session.press(); await settle(); sources[0].say(); session.press(); await settle()
+  assert.equal(board.text, 'draft')
+  board.clipboard.writeText('new user copy')
+  checked.resolve(true)
+  await settle(); await flushHandback()
+  assert.deepEqual(inserted, [])
+  assert.equal(board.text, 'new user copy')
+  assert.equal(session.discarded?.preview, 'draft')
+  session.restoreLast(); await settle(); session.press(); await settle()
+  assert.deepEqual(inserted, ['draft'])
+  await flushHandback()
+  assert.equal(board.text, 'new user copy')
+})
+
+test('Final focus loss after clipboard preparation leaves the text available for manual paste', async () => {
+  const board = electronClipboard()
+  const { deliver } = loadPaste(board.clipboard)
+  const outcome = await deliver('draft', () => assert.fail('must not send Ctrl+V'), false, undefined, async () => false)
+  assert.equal(outcome.pasted, false)
+  await flushHandback()
+  assert.equal(board.text, 'draft')
+})
+
+test('A clipboard reporting Windows line endings still hands back the original after a spoken paragraph', async () => {
+  const board = electronClipboard({ items: [new Item({ 'text/plain': 'earlier copy' })] })
+  const { deliver } = loadPaste({ ...board.clipboard, readText: async () => nativeClipboardText(board.text, 'win32') })
+  let count = 0
+  const outcome = await deliver('\n\n', () => { count++ }, false, undefined, async () => true)
+  assert.equal(outcome.pasted, true)
+  assert.equal(count, 1)
+  await flushHandback()
+  assert.equal(board.text, 'earlier copy')
+})
+
+test('Quit while two slow receivers are pending waits for both and restores the original once', async t => {
+  const board = electronClipboard({ items: [new Item({ 'text/plain': 'old clipboard', 'text/html': '<b>old clipboard</b>' })] })
+  const { deliver, leaveOnClipboard } = loadPaste(board.clipboard)
+  let now = 0
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(performance, 'now', () => now)
+  const advance = async (ms: number) => { now += ms; t.mock.timers.tick(ms); await flush() }
+  const texts: string[] = [], targets: string[] = [], history: string[] = []
+  const route = makeDelivery({
+    records: false,
+    windows: {
+      restore: async id => { targets.push(id); return true },
+      isTerminal: async () => false,
+      stillFocused: async () => true,
+    },
+    paste: deliver, writeClipboard: leaveOnClipboard,
+    keyTap: () => { setTimeout(() => texts.push(board.text), 1920) },
+    keepsOnClipboard: () => false,
+    addHistory: text => { history.push(text) }, delivered() {}, log() {},
+  })
+  const a = route('first', Promise.resolve('A'))
+  await flush(); await advance(120); await a
+  await advance(110)
+  const b = route('second', Promise.resolve('B'))
+  let quit = false
+  const exiting = route.drain().finally(flushHandback).then(() => { quit = true })
+  await flush()
+  await advance(1810)
+  assert.deepEqual(texts, ['first'])
+  assert.deepEqual(targets, ['A'])
+  assert.equal(quit, false)
+  await advance(580); await b
+  assert.deepEqual(targets, ['A', 'B'])
+  await advance(1920)
+  assert.deepEqual(texts, ['first', 'second'])
+  assert.deepEqual(history, texts)
+  assert.equal(quit, false)
+  await advance(580); await exiting
+  assert.equal(quit, true)
+  assert.equal(board.content, 'text/plain+text/html:old clipboard')
+})
+
+test('Win32 edit controls need CRLF to display dictated line breaks, including from History', () => {
+  for (const [incoming, expected] of [['\n', '\r\n'], ['A\n\nB', 'A\r\n\r\nB'], ['a\r\nb\nc', 'a\r\nb\r\nc']]) {
+    assert.equal(nativeClipboardText(incoming, 'win32'), expected)
+    assert.equal(nativeClipboardText(expected, 'win32'), expected)
+    assert.equal(nativeClipboardText(incoming, 'linux'), incoming)
+  }
 })

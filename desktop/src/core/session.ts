@@ -126,7 +126,7 @@ export class Session {
   /** The microphone starts: a new dictation, or more after a pause. The card
    *  also opens for messages, which are not a reason to pause the music. */
   onRecord: () => void = () => {}
-  /** A dictation begins: where the text will go is noted now. */
+  /** A dictation begins, or a discarded one is restored from the tray: note its destination now. */
   onBegin: () => void = () => {}
   onClose: () => void = () => {}
 
@@ -296,6 +296,9 @@ export class Session {
   /** The tray's restore: only takes the snapshot when it can come back. */
   restoreLast() {
     if (!this.canRestore || !this.discarded) return
+    // Restore goes where the user is now, even if a different dictation was
+    // completed meanwhile. Immediate Undo above keeps the original target.
+    this.onBegin()
     this.restore(this.takeDiscarded())
   }
 
@@ -707,7 +710,10 @@ export class Session {
         // Nothing back for audio with speech in it is a failure, not silence:
         // applied, it wiped this spot's text, and "Nichts gehört" then threw
         // the audio away.
-        if (transcript.trim() === '' && this.hears(audio)) {
+        // A spoken line break can be the entire dictation. A provider
+        // returning only whitespace has still failed to transcribe it.
+        const spokenBreak = raw.trim() !== '' && /[\r\n]/.test(transcript)
+        if (!spokenBreak && transcript.trim() === '' && this.hears(audio)) {
           this.log(`empty answer for ${(covered / this.rate).toFixed(1)} s of speech, kept for another try`)
           const s = this.segments.get(id); if (s) s.failure = de('Nichts verstanden', 'Not understood')
         } else this.apply(transcript, id, covered)

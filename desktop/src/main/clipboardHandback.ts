@@ -1,3 +1,9 @@
+// Win32 multiline controls can store a lone LF without displaying a new
+// line. Convert only on the way out, leaving history and Linux untouched.
+export function nativeClipboardText(text: string, platform = process.platform) {
+  return platform === 'win32' ? text.replace(/\r?\n/g, '\r\n') : text
+}
+
 /**
  * The clipboard goes back to what it held once the transcript has been
  * pasted. The bookkeeping lives here, away from Electron, so it can be tested

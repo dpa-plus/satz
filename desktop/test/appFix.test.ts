@@ -193,7 +193,7 @@ function loadPaste(clipboard: unknown, Item: unknown) {
   try { return require('../src/main/paste') as typeof import('../src/main/paste') } finally { internals._load = real; delete require.cache[file] }
 }
 
-test('paste.ts hands the clipboard back after a second, not 600 ms, and after overlapping pastes gives back the first one', async () => {
+test('paste.ts leaves the transcript for 2.5 seconds and restores the clipboard from before both writes', async () => {
   let text = 'original clipboard'
   class Item { types: string[]; constructor(private payload: Record<string, string>) { this.types = Object.keys(payload) } async getType(type: string) { return this.payload[type] } }
   const clipboard = {
@@ -208,8 +208,8 @@ test('paste.ts hands the clipboard back after a second, not 600 ms, and after ov
     const { deliver } = loadPaste(clipboard, Item)
     await deliver('first transcript', () => {}, false)
     await deliver('second transcript', () => {}, false)
-    mock.timers.tick(999); await flush()
-    assert.equal(text, 'second transcript', 'still there after 999 ms: a slow app can take the paste until then')
+    mock.timers.tick(2499); await flush()
+    assert.equal(text, 'second transcript', 'a busy app still sees the transcript after 2499 ms')
     mock.timers.tick(1); await flush()
     assert.equal(text, 'original clipboard')
   } finally { mock.timers.reset() }
@@ -452,13 +452,13 @@ test('an answer that came too late is not given to the next call', async () => {
   } finally { mock.timers.reset() }
 })
 
-test('the window helper answers "no window, go on" when PowerShell is unavailable, without a log line per call', async () => {
+test('the window helper refuses a blind paste when PowerShell is unavailable, without a log line per call', async () => {
   const { spawn } = fakeChild(refused)
   const log: string[] = []
   const windows = new WindowsForeground(message => log.push(message), new PowerShellHelper('script', 'window helper', message => log.push(message), spawn))
   assert.equal(await windows.current(), null)
-  assert.equal(await windows.restore('123'), true, 'the text is not held back')
-  assert.equal(await windows.restore('123'), true)
+  assert.equal(await windows.restore('123'), false)
+  assert.equal(await windows.restore('123'), false, 'still no confirmation during cooldown')
   assert.equal(log.filter(line => line.startsWith('window helper: window helper')).length, 0)
   assert.equal(log.filter(line => line.includes('left alone')).length, 1)
 })
@@ -472,6 +472,7 @@ test('the window helper maps 0 to no window and keeps an id', async () => {
   const windows = new WindowsForeground(() => {}, new PowerShellHelper('script', 'window helper', () => {}, spawn))
   assert.equal(await windows.current(), null)
   answers.current = '131074'
+  answers['capture 131074'] = 'none'
   assert.equal(await windows.current(), '131074')
   assert.equal(await windows.restore('131074'), true)
 })

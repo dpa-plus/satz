@@ -2,7 +2,8 @@ import { clipboard, ClipboardItem } from 'electron'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { de } from '../core/language'
-import { ClipboardHandback, isPlainTextForms, isTextAlias, registerHandback, type ClipboardPort } from './clipboardHandback'
+import { PASTE_TAKES } from './delivery'
+import { ClipboardHandback, nativeClipboardText, isPlainTextForms, isTextAlias, registerHandback, type ClipboardPort } from './clipboardHandback'
 
 /**
  * Puts the transcript where the user was typing: on the clipboard, then
@@ -53,30 +54,33 @@ async function save(): Promise<ClipboardItem[]> {
   return copies
 }
 
+// Windows can report CRLF for a line break satz wrote as LF.
+async function holdsText(text: string) {
+  return (await clipboard.readText()).replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')
+}
+
 /** Electron's clipboard, for the hand-back (clipboardHandback.ts). */
 const system: ClipboardPort<ClipboardItem[]> = {
   save,
   isEmpty: items => items.length === 0,
   restore: items => clipboard.write(items).catch(() => {}),
   clear: () => clipboard.clear(),
-  writeText: text => Promise.resolve(clipboard.writeText(text)),
+  writeText: text => Promise.resolve(clipboard.writeText(nativeClipboardText(text))),
   holdsOnly: async text => {
     // Unreadable: not known to hold just the transcript, so it is left alone.
     const items = await readItems().catch(() => [] as ClipboardItem[])
     const onlyText = items.length === 1 && isPlainTextForms(items[0].types)
-    return onlyText && (await clipboard.readText()) === text
+    return onlyText && await holdsText(text)
   },
 }
 
-/**
- * How long after the keystroke the clipboard comes back: a second, as on the
- * Mac. At 600 ms a busy app (Word, a remote desktop session, a VM) took
- * Ctrl+V after the old clipboard was back and pasted that instead of the
- * dictation, which then was neither on the screen nor on the clipboard.
- */
-const PASTE_TAKES = 1000
 const handback = new ClipboardHandback(system, PASTE_TAKES)
 registerHandback(handback)
+
+/** A fallback must follow, never race, a previous paste's handback. */
+export async function leaveOnClipboard(text: string) {
+  await handback.deliver(text, async () => ({ pasted: false }), true)
+}
 
 export const isWayland = () => process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
 
@@ -102,7 +106,8 @@ function ydotoolPaste(log?: (message: string) => void): Promise<boolean> {
   }))
 }
 
-export async function deliver(text: string, keyTap: KeyTap, keepsOnClipboard: boolean, log?: (message: string) => void): Promise<{ pasted: boolean; reason?: string }> {
+export async function deliver(text: string, keyTap: KeyTap, keepsOnClipboard: boolean, log?: (message: string) => void,
+  verify?: () => Promise<boolean>): Promise<{ pasted: boolean; reason?: string }> {
   if (!text) return { pasted: true }
   // Handed back once the paste has been taken, and only while the clipboard
   // still holds just the transcript: something copied in the meantime stays,
@@ -114,6 +119,13 @@ export async function deliver(text: string, keyTap: KeyTap, keepsOnClipboard: bo
       if ((await which('ydotool')) && (await ydotoolPaste(log))) return { pasted: true }
       // Leave the transcript on the clipboard: it is the fallback.
       return { pasted: false, reason: de('Auf der Zwischenablage. Mit Strg+V einfügen.', 'On the clipboard. Paste with Ctrl+V.') }
+    }
+    // Reading a busy clipboard can take long enough for focus to move.
+    // Never redirect a paste to another field, or paste a newer user copy.
+    if (verify) {
+      const focused = await verify()
+      if (!(await holdsText(text))) throw new Error('clipboard changed before paste')
+      if (!focused) return { pasted: false, reason: de('Auf der Zwischenablage. Mit Strg+V einfügen.', 'On the clipboard. Paste with Ctrl+V.') }
     }
     try {
       keyTap()

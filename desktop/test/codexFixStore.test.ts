@@ -240,6 +240,7 @@ test('the key handler logs why a key was not saved, never the key, and the page 
 test('quitting gives the clipboard back before satz ends, beside the music', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8')
   const quit = main.slice(main.indexOf("app.on('before-quit'"), main.indexOf("ipcMain.handle('settings:store-key'"))
-  assert.match(quit, /Promise\.allSettled\(\[mediaPause\.quitting\(\), flushHandback\(\)\]\)\.finally\(\(\) => app\.quit\(\)\)/)
-  assert.match(main, /import \{ flushHandback \} from '\.\/clipboardHandback'/)
+  assert.match(quit, /Promise\.allSettled\(\[mediaPause\.quitting\(\), deliverInto\.drain\(\)\.finally\(flushHandback\)\]\)\.finally/)
+  assert.match(quit, /readyToQuit = true\s+try \{ keyboard\?\.stop\(\) \} finally \{ app\.quit\(\) \}/)
+  assert.match(main, /import \{[^}]*\bflushHandback\b[^}]*\} from '\.\/clipboardHandback'/)
 })
