@@ -34,7 +34,7 @@ Die meisten Diktier-Apps wollen erst etwas von dir: ein Konto, ein Abo oder eine
 - **Text aufräumen, wenn du willst.** Standardmäßig aus. Schalte es ein, um Zeichensetzung zu korrigieren, Formulierungen zu glätten oder eigene Anweisungen zu nutzen.
 - **Du siehst es beim Sprechen.** Eine kleine Karte zeigt deinen Text, während du sprichst. Klick hinein, um zu ändern, wohin die nächsten Worte kommen, mach eine Pause zum Nachdenken, oder wirf alles weg und mach es rückgängig.
 - **Nichts, was du auf einem Server einrichten musst.** Kein Konto, keine Telemetrie. Dein Schlüssel bleibt auf deinem Computer.
-- **Auf Wunsch offline.** Der Anbieter *Lokal* lässt Whisper auf deinem Computer laufen: ein einmaliger Download, danach kostenlos, und nichts verlässt den Rechner.
+- **Auf Wunsch offline.** Mit *Lokal* bleibt die Aufnahme auf deinem Computer. Für die Textbereinigung gibt es eine eigene Anbieterauswahl. Wenn alles auf dem Gerät bleiben soll, schalte *Text aufräumen* aus oder wähle dafür ein Modell auf diesem Computer.
 
 ## Herunterladen
 
@@ -99,9 +99,9 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 | Zerstückeltes Audio verstümmelt Wörter | Die Cloud-Transkription bekommt die ganze Aufnahme; die Grenzen lokaler Modelle stehen weiter unten |
 | Es dreht sich endlos | Jede Anfrage hat ein Zeitlimit; ein Fehler bleibt mit *Nochmal* auf der Karte |
 | Eine abgebrochene Verbindung verliert deine Sprache | Das Audio bleibt erhalten, bis es gesendet ist |
-| Das Einfügen scheitert stillschweigend | satz sagt es und lässt den Text auf der Zwischenablage |
-| Es fügt in die falsche App ein | Der Text geht zurück in die App, in der du angefangen hast |
-| Es frisst deine Zwischenablage | Was du kopiert hattest, kommt nach dem Einfügen zurück |
+| Das Textfeld reagiert langsam | Auf dem Mac heißt *Einfügen prüfen*, dass die App das Einfügen nicht bestätigt hat. Prüfe zuerst das Feld. Fehlt der Text, klick auf *Kopieren* und füge ihn einmal ein. |
+| Du hast das Textfeld gewechselt | Wenn das System das Ziel meldet, prüft satz es vor dem Einfügen erneut. Lässt sich das ursprüngliche Ziel nicht wieder auswählen, bleibt der Text in der Zwischenablage. |
+| Du hattest schon etwas kopiert | Nach dem Einfügen kommt der vorherige Inhalt zurück, sofern du inzwischen nichts anderes kopiert hast und *Text in der Zwischenablage behalten* ausgeschaltet ist. |
 
 ## Anbieter und Modelle
 
@@ -223,13 +223,13 @@ Die Zeiten wurden im Oktober 2026 von Deutschland aus über OpenRouter gemessen;
 - Dein Audio geht direkt von deinem Computer an den Anbieter, den du gewählt hast. Es gibt keinen satz-Server. Mit *Lokal* verlässt es deinen Computer nie.
 - Der Schlüssel liegt nur auf deinem Computer: auf dem Mac in `~/Library/Application Support/satz/keys`, nur für deinen Benutzer lesbar. satz zeigt ihn dir nach dem Sichern nie wieder an.
 - Ist *Text aufräumen* an, geht der Text (nie das Audio) mit deinem Wortschatz auch an das Modell, das du dafür gewählt hast; mit Apples Modell bleibt er auf deinem Mac.
-- Der Verlauf behält die letzten Diktate in einer Datei, die nur du lesen kannst. *Leeren* in den Einstellungen löscht ihn.
+- Der Verlauf bleibt auf deinem Computer. Ist die Datei auf dem Mac beschädigt, übernimmt satz lesbare Einträge und sichert das Original vor dem Überschreiben. *Leeren* und das Ausschalten des Verlaufs löschen auch diese Sicherungen.
 
 ## Fragen
 
-**Ist es kostenlos?** satz ist kostenlos und Open Source (MIT). Du bezahlst den Transkriptionsanbieter für das, was du nutzt: etwa 10 Cent pro Stunde Sprechen mit MAI-Transcribe 2 über OpenRouter. Mit *Lokal* kostet es gar nichts.
+**Ist es kostenlos?** satz ist kostenlos und Open Source (MIT). Du bezahlst den Transkriptionsanbieter für das, was du nutzt, etwa 10 Cent pro Stunde Sprechen mit MAI-Transcribe 2 über OpenRouter. Lokale Transkription ist kostenlos. Online-Aufräumen kann zusätzlich Geld kosten.
 
-**Geht es offline?** Mit dem Anbieter *Lokal* ja: Whisper läuft nach einem einmaligen Download auf deinem Computer. Die anderen Anbieter brauchen das Internet.
+**Geht es offline?** Ja. Lade ein Modell unter *Lokal* herunter. Schalte *Text aufräumen* aus oder wähle dafür ein Modell auf diesem Computer.
 
 **Welche Sprachen?** Alle, die das Modell versteht. MAI-Transcribe 2 und Whisper kommen mit Dutzenden zurecht. Die App selbst gibt es auf Englisch und Deutsch.
 

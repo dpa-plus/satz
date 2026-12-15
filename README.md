@@ -34,7 +34,7 @@ Most dictation apps want something from you first: an account, a subscription, o
 - **Clean up the text if you want.** Off by default. Turn it on to fix punctuation, smooth phrasing, or use your own instructions.
 - **You see it while you speak.** A small card shows your text as you speak. Click into it to change where the next words go, pause to think, or throw it all away and undo that.
 - **Nothing to set up on a server.** No account, no telemetry. Your key stays on your computer.
-- **Offline if you want.** The *Local* provider runs Whisper on your computer: a one-time download, free after that, and nothing leaves the machine.
+- **Offline if you want.** Choose *Local* to keep audio on your computer. Optional text cleanup has its own provider. To keep everything local, turn cleanup off or choose a model on this computer.
 
 ## Download
 
@@ -99,9 +99,9 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 | Chopped-up audio mangles words | Cloud transcription gets the whole recording; the limits of local models are described further down |
 | It spins forever | Every request has a timeout; an error stays on the card with *Retry* |
 | A dropped connection loses your speech | The audio is kept until it is sent |
-| Pasting fails silently | satz tells you and leaves the text on the clipboard |
-| It pastes into the wrong app | The text goes back to the app you started in |
-| It eats your clipboard | Whatever you had copied comes back after pasting |
+| A field is slow to paste | On Mac, *Check paste* means the editor did not confirm insertion. Check the field first. If the words are missing, click *Copy* on the card, then paste once. |
+| You changed fields | Where the system exposes the destination, satz checks it again before pasting. If the original target cannot be restored, the words stay on the clipboard. |
+| You already copied something | After pasting, satz restores the earlier clipboard if you have not copied something else and *Keep text on the clipboard* is off. |
 
 ## Providers and models
 
@@ -223,13 +223,13 @@ The times were measured in October 2026 from Germany via OpenRouter; the prices 
 - Your audio goes directly from your computer to the provider you chose. There is no satz server. With *Local* it never leaves your computer.
 - The key is stored only on your computer: on the Mac in `~/Library/Application Support/satz/keys`, readable only by your user. satz never shows it to you again after saving.
 - If *Clean up the text* is on, the text (never the audio) also goes, with your vocabulary, to the model you chose for it; with Apple's model it stays on your Mac.
-- The history keeps the latest dictations in a file only you can read. *Clear* in the settings deletes it.
+- History is stored locally. If a Mac history file is damaged, satz keeps readable entries and saves a private recovery copy before replacing the original. *Clear* and turning history off also delete these copies.
 
 ## Questions
 
-**Is it free?** satz is free and open source (MIT). You pay the transcription provider for what you use: about 10 cents per hour of speaking with MAI-Transcribe 2 via OpenRouter. With *Local* it costs nothing at all.
+**Is it free?** satz is free and open source (MIT). You pay the transcription provider for what you use, about 10 cents per hour of speaking with MAI-Transcribe 2 via OpenRouter. Local transcription is free. Online text cleanup can cost extra.
 
-**Does it work offline?** With the *Local* provider, yes: Whisper runs on your computer after a one-time download. The other providers need the internet.
+**Does it work offline?** Yes. After downloading a *Local* model, turn off text cleanup or choose a cleanup model running on this computer.
 
 **Which languages?** All the ones the model understands. MAI-Transcribe 2 and Whisper handle dozens. The app itself is available in English and German.
 
