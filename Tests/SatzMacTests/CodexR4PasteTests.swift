@@ -71,10 +71,7 @@ private final class StandInField: KeyboardPlace {
 private let before = Paster.FieldText(characters: 11, selection: NSRange(location: 11, length: 0), value: "FIELD ONE: ")
 private let pasted = Paster.FieldText(characters: 29, selection: NSRange(location: 29, length: 0), value: "FIELD ONE: [SATZ AUDIT ALPHA]")
 
-// The clipboard loan is one for the whole app: tests that take it out must
-// take turns, or one test's handback gives back another's. So these run
-// inside the clipboard's serialized suite (CoreFixMacTests.swift); as a
-// suite of their own they ran while its waits were pending and broke them.
+// Exercise the same clipboard path as the other paste tests.
 extension ClipboardTests {
     @Suite(.serialized) @MainActor
     struct ReadOnlyFieldPasteTests {
@@ -83,19 +80,22 @@ extension ClipboardTests {
         /// Puts the transcript on `board` over the user's copy and runs the part
         /// of a delivery after the keyboard is back, as `deliver` does.
         private func deliver(into place: StandInField, field: AXUIElement? = F.field, board: NSPasteboard,
-                             keepsOnClipboard: Bool = false) -> Paster.Outcome {
+                             keepsOnClipboard: Bool = false, settle: TimeInterval = 0.18) async -> Paster.Outcome {
             copyByUser("user's own copy", to: board)
             let ours = Paster.put("[SATZ AUDIT ALPHA]", on: board)
-            return Paster.paste(ours, on: board, into: field, in: place, keepsOnClipboard: keepsOnClipboard,
-                                settle: 0.08, keys: place.press)
+            return await Paster.paste(ours, on: board, into: field, in: place, keepsOnClipboard: keepsOnClipboard,
+                                settle: settle) {
+                place.press()
+                _ = board.string(forType: .string)
+            }
         }
 
         // MARK: The finding: same field, read-only now
 
-        @Test func aReadOnlyFieldThatStaysTheSameIsNotCountedAsPasted() {
+        @Test func aReadOnlyFieldThatStaysTheSameIsNotCountedAsPasted() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before)
-            let outcome = deliver(into: place, board: board)
+            let outcome = await deliver(into: place, board: board)
             guard case .clipboardOnly(let reason) = outcome else {
                 Issue.record("counted as pasted although the field did not change")
                 return
@@ -104,20 +104,20 @@ extension ClipboardTests {
             #expect(place.keys == 1)
         }
 
-        @Test func theTranscriptStaysOnTheClipboardWhenTheFieldDidNotTakeIt() {
+        @Test func theTranscriptStaysOnTheClipboardWhenTheFieldDidNotTakeIt() async {
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before)
-            _ = deliver(into: place, board: board)
+            _ = await deliver(into: place, board: board)
             // The handback would have put the user's copy back over the only
             // place the transcript still is.
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "[SATZ AUDIT ALPHA]")
         }
 
-        @Test func aDisabledFieldGetsNoKeystrokeAtAll() {
+        @Test func aDisabledFieldGetsNoKeystrokeAtAll() async {
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.disabled, shown: before)
-            let outcome = deliver(into: place, board: board)
+            let outcome = await deliver(into: place, board: board)
             #expect(outcome != .pasted)
             #expect(place.keys == 0)
             Paster.restorePendingNow(on: board)
@@ -126,77 +126,77 @@ extension ClipboardTests {
 
         // MARK: Read-only by its own account, but ⌘V went in: terminals
 
-        @Test func aFieldThatSaysReadOnlyButChangedIsPasted() {
+        @Test func aFieldThatSaysReadOnlyButChangedIsPasted() async {
             // A terminal says its text cannot be changed and takes ⌘V all the same.
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before, afterKeys: pasted)
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .pasted)
             #expect(place.keys == 1)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "user's own copy")
         }
 
-        @Test func aChangeThatShowsAMomentLaterStillCounts() {
+        @Test func aChangeThatShowsAMomentLaterStillCounts() async {
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before, afterKeys: pasted)
             place.lateBy = 2
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board, settle: 1.5) == .pasted)
             #expect(place.keys == 1)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "user's own copy")
         }
 
-        @Test func onlyTheCaretMovingIsAChangeToo() {
-            // A selection replaced by text of the same length: same count, the caret moved.
+        @Test func aCaretMovingWithoutTheExpectedEditIsNotConfirmation() async {
+            // The caret moved only five characters, not the length of the transcript.
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let selected = Paster.FieldText(characters: 11, selection: NSRange(location: 0, length: 5), value: nil)
             let replaced = Paster.FieldText(characters: 11, selection: NSRange(location: 5, length: 0), value: nil)
             let place = StandInField(.readOnly, shown: selected, afterKeys: replaced)
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .unconfirmed)
         }
 
-        @Test func aFieldThatShowsNothingIsTakenAtItsWord() {
+        @Test func aFieldThatShowsNothingIsUnconfirmed() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: nil)
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .unconfirmed)
             #expect(place.keys == 1)
         }
 
-        @Test func aFieldThatStopsAnsweringAfterTheKeystrokeIsTakenAtItsWord() {
+        @Test func aFieldThatStopsAnsweringIsUnconfirmed() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before)
             place.silentAfterKeys = true
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .unconfirmed)
         }
 
-        // MARK: Editable or silent: as before
+        // MARK: Editable or silent fields with no verifiable edit
 
-        @Test func anEditableFieldIsNotWatched() {
+        @Test func aHiddenHelperIsPolledWithoutClaimingSuccess() async {
             // Terminals and editors in web views type into a hidden helper field
             // that is emptied after every input: it looks unchanged after a paste
-            // that worked. A field that says it is editable is taken at its word.
+            // that worked. Never send another paste to find out.
             let board = board(); defer { board.releaseGlobally() }
             let helper = Paster.FieldText(characters: 0, selection: NSRange(location: 0, length: 0), value: "")
             let place = StandInField(.editable, shown: helper)
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .unconfirmed)
             #expect(place.keys == 1)
-            #expect(place.reads == 0)
+            #expect(place.reads >= 2)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "user's own copy")
         }
 
-        @Test func aFieldThatSaysNothingIsPastedIntoAsBefore() {
+        @Test func anUnknownFieldIsUnconfirmed() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.unknown, shown: before)
-            #expect(deliver(into: place, board: board) == .pasted)
+            #expect(await deliver(into: place, board: board) == .unconfirmed)
             #expect(place.keys == 1)
-            #expect(place.reads == 0)
+            #expect(place.reads >= 2)
         }
 
-        @Test func withoutACapturedFieldNothingIsAsked() {
+        @Test func withoutACapturedFieldNothingIsAsked() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.disabled, shown: before)
-            #expect(deliver(into: place, field: nil, board: board) == .pasted)
+            #expect(await deliver(into: place, field: nil, board: board) == .unconfirmed)
             #expect(place.keys == 1)
             #expect(place.asked == 0)
             #expect(place.reads == 0)
@@ -204,25 +204,25 @@ extension ClipboardTests {
 
         // MARK: Keeping the transcript on the clipboard by choice
 
-        @Test func keptByChoiceAndNotTakenIsStillReportedAsNotPasted() {
+        @Test func keptByChoiceAndNotTakenIsStillReportedAsNotPasted() async {
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before)
-            #expect(deliver(into: place, board: board, keepsOnClipboard: true) != .pasted)
+            #expect(await deliver(into: place, board: board, keepsOnClipboard: true) != .pasted)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "[SATZ AUDIT ALPHA]")
         }
 
-        @Test func keptByChoiceAndTakenLeavesTheTranscript() {
+        @Test func keptByChoiceAndTakenLeavesTheTranscript() async {
             let board = board(); defer { board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before, afterKeys: pasted)
-            #expect(deliver(into: place, board: board, keepsOnClipboard: true) == .pasted)
+            #expect(await deliver(into: place, board: board, keepsOnClipboard: true) == .pasted)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "[SATZ AUDIT ALPHA]")
         }
 
         // MARK: Never twice
 
-        @Test func aNewerClipboardBeforeTheKeystrokeIsNotPastedAsTheTranscript() {
+        @Test func aNewerClipboardBeforeTheKeystrokeIsNotPastedAsTheTranscript() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             copyByUser("user's own copy", to: board)
             let ours = Paster.put("[SATZ AUDIT ALPHA]", on: board)
@@ -230,14 +230,14 @@ extension ClipboardTests {
             // copy in that interval belongs to the user, not this delivery.
             copyByUser("newer user copy", to: board)
             let place = StandInField(.editable)
-            let outcome = Paster.paste(ours, on: board, into: F.field, in: place,
-                                       keepsOnClipboard: false, settle: 0.08, keys: place.press)
+            let outcome = await Paster.paste(ours, on: board, into: F.field, in: place,
+                                       keepsOnClipboard: false, settle: 0.18, keys: place.press)
             #expect(outcome != .pasted)
             #expect(place.keys == 0)
             #expect(board.string(forType: .string) == "newer user copy")
         }
 
-        @Test func aCancellationBeforeTheKeystrokeSendsNothingAndGivesBackOnlyOurLoan() {
+        @Test func aCancellationBeforeTheKeystrokeSendsNothingAndGivesBackOnlyOurLoan() async {
             for newerCopy in [false, true] {
                 let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
                 copyByUser("user's own copy", to: board)
@@ -248,7 +248,7 @@ extension ClipboardTests {
                     current = false
                     if newerCopy { copyByUser("newer user copy", to: board) }
                 }
-                let outcome = Paster.paste(ours, on: board, into: F.field, in: place,
+                let outcome = await Paster.paste(ours, on: board, into: F.field, in: place,
                                            keepsOnClipboard: false, shouldPaste: { current }, keys: place.press)
                 #expect(outcome != .pasted)
                 #expect(place.keys == 0)
@@ -256,7 +256,7 @@ extension ClipboardTests {
             }
         }
 
-        @Test func noCaseSendsTheKeystrokeTwice() {
+        @Test func noCaseSendsTheKeystrokeTwice() async {
             let cases: [StandInField] = [
                 StandInField(.readOnly, shown: before),
                 StandInField(.readOnly, shown: before, afterKeys: pasted),
@@ -266,7 +266,7 @@ extension ClipboardTests {
             ]
             for place in cases {
                 let board = board()
-                _ = deliver(into: place, board: board)
+                _ = await deliver(into: place, board: board)
                 Paster.restorePendingNow(on: board)
                 board.releaseGlobally()
                 #expect(place.keys <= 1)
@@ -275,7 +275,7 @@ extension ClipboardTests {
 
         // MARK: Stand-ins written before these checks
 
-        @Test func aStandInWithoutTheNewQuestionsPastesAsBefore() {
+        @Test func aStandInWithoutTheNewQuestionsIsUnconfirmed() async {
             // FakeKeyboard and StubbornKeyboard answer neither question: the
             // defaults must leave them, and apps like them, as they were.
             final class Older: KeyboardPlace {
@@ -289,7 +289,7 @@ extension ClipboardTests {
             copyByUser("user's own copy", to: board)
             let ours = Paster.put("[SATZ AUDIT ALPHA]", on: board)
             var keys = 0
-            #expect(Paster.paste(ours, on: board, into: F.field, in: Older(), keepsOnClipboard: false, settle: 0.05, keys: { keys += 1 }) == .pasted)
+            #expect(await Paster.paste(ours, on: board, into: F.field, in: Older(), keepsOnClipboard: false, settle: 0.05, keys: { keys += 1 }) == .unconfirmed)
             #expect(keys == 1)
         }
     }

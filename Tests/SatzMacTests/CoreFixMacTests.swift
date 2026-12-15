@@ -221,9 +221,9 @@ struct KeyboardPlaceTests {
         #expect(keyboard.calls == ["bringForward"])
     }
 
-    @Test func anAppThatDoesNotSayWhereItsKeyboardIsIsLeftAlone() {
+    @Test func aKnownWindowThatStopsAnsweringCannotBeTrusted() {
         let silent = FakeKeyboard(window: nil, field: nil)
-        #expect(Paster.bringBack(window: K.windowA, field: K.fieldA, in: silent))
+        #expect(!Paster.bringBack(window: K.windowA, field: K.fieldA, in: silent))
         #expect(silent.calls.isEmpty)
         let started = FakeKeyboard(window: K.windowB, field: K.fieldB)
         #expect(Paster.bringBack(window: nil, field: nil, in: started))
@@ -519,6 +519,47 @@ private final class Dictation {
 
 @Suite(.serialized) @MainActor
 struct SessionTests {
+
+    @Test func formattingCommandsCanBeTheirOwnDictation() async {
+        for (raw, expected) in [("New line.", "\n"), ("New paragraph.", "\n\n"),
+                                ("Neue Zeile.", "\n"), ("Neuer Absatz.", "\n\n")] {
+            let d = Dictation(clips: [clip("linebreak", seconds: 1)],
+                              script: [(0, 200, "{\"text\":\"\(raw)\"}")])
+            d.preferences.usesReplacements = true
+            d.preferences.spokenLanguage = raw.hasPrefix("Neu") ? .german : .english
+            await d.dictate(for: 0.5)
+            #expect(await eventually { !d.delivered.isEmpty || d.isFailed })
+            #expect(d.delivered == [expected])
+        }
+    }
+
+    @Test func selectAllWhilePausedCanReplaceTheSentenceAndContinue() async throws {
+        let d = Dictation(clips: [clip("edit1", seconds: 1), clip("edit2", seconds: 1)],
+                          script: [(0, 200, #"{"text":"Friday at noon."}"#), (0, 200, #"{"text":"At noon."}"#)])
+        d.session.press()
+        try #require(await eventually { d.session.phase == .listening })
+        try await Task.sleep(for: .milliseconds(500))
+        d.session.toggleMicrophone()
+        try #require(await eventually { d.session.plainText() == "Friday at noon." })
+        let layout = NSLayoutManager()
+        d.session.text.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 320, height: 500))
+        layout.addTextContainer(container)
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 100), textContainer: container)
+        let delegate = CardTextView.Coordinator(session: d.session)
+        view.isRichText = false
+        view.delegate = delegate
+        delegate.textView = view
+        view.selectAll(nil)
+        view.insertText("Monday.", replacementRange: view.selectedRange())
+        #expect(d.session.plainText() == "Monday.")
+        d.session.toggleMicrophone()
+        try #require(await eventually { d.session.phase == .listening })
+        try await Task.sleep(for: .milliseconds(500))
+        d.session.press()
+        try #require(await eventually { !d.delivered.isEmpty })
+        #expect(d.delivered == ["Monday. At noon."])
+    }
 
     @Test func silenceIsNotUploaded() async {
         let d = Dictation(clips: [clip("silence", seconds: 2, tone: false)], script: [(0, 200, #"{"text":"Vielen Dank."}"#)])

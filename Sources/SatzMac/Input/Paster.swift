@@ -18,11 +18,31 @@ enum Paster {
 
     enum Outcome: Equatable {
         case pasted
+        /// A single paste was sent, but the destination could not confirm
+        /// insertion. Never resend automatically: it might already be there.
+        case unconfirmed
         /// On the clipboard but not inserted, with a reason to show the user.
         case clipboardOnly(String)
         /// Not inserted, and the transcript is not the clipboard fallback.
         /// The caller keeps it for another try, unless already cancelled.
         case notPasted(String)
+    }
+
+    // A menu insertion can arrive while a dictation is waiting on the other
+    // app. It must not replace the first text before that app has taken it.
+    private static var delivering = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
+    static func serialized(_ operation: @MainActor () async -> Outcome) async -> Outcome {
+        if delivering {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        delivering = true
+        defer {
+            if waiting.isEmpty { delivering = false }
+            else { waiting.removeFirst().resume() }
+        }
+        return await operation()
     }
 
     /// - Parameters:
@@ -36,12 +56,20 @@ enum Paster {
     ///     started; brought back first if the user went to another window of
     ///     the same app meanwhile.
     static func deliver(_ text: String, into origin: NSRunningApplication?, window: AXUIElement? = nil, field: AXUIElement? = nil,
-                        keepsOnClipboard: Bool = false, shouldPaste: () -> Bool = { true }) -> Outcome {
+                        keepsOnClipboard: Bool = false, shouldPaste: () -> Bool = { true }) async -> Outcome {
+        await serialized {
+            await insert(text, into: origin, window: window, field: field, keepsOnClipboard: keepsOnClipboard, shouldPaste: shouldPaste)
+        }
+    }
+
+    private static func insert(_ text: String, into origin: NSRunningApplication?, window: AXUIElement?, field: AXUIElement?,
+                               keepsOnClipboard: Bool, shouldPaste: () -> Bool) async -> Outcome {
         guard !text.isEmpty else { return .pasted }
         guard shouldPaste() else { return .notPasted(de("Abgebrochen", en: "Cancelled")) }
 
         let pasteboard = NSPasteboard.general
         let ours = put(text, on: pasteboard)
+        guard ours >= 0 else { return .notPasted(de("Zwischenablage belegt", en: "Clipboard busy")) }
 
         if let blocker = whatIsBlockingPaste() {
             // Leave the transcript on the clipboard: it is the fallback.
@@ -77,7 +105,17 @@ enum Paster {
         case .fieldRefused:
             return abandon(ours, .clipboardOnly(de("Auf der Zwischenablage, das Textfeld ließ sich nicht mehr auswählen.", en: "On the clipboard, the text field could not be selected again.")), on: pasteboard)
         }
-        return paste(ours, on: pasteboard, into: field, in: keyboard, keepsOnClipboard: keepsOnClipboard, shouldPaste: shouldPaste, keys: sendCommandV)
+        // A web view may have rebuilt its editor. Verify and monitor the
+        // live replacement, not the dead object captured at the start.
+        let live = field.flatMap { resolvedField($0, in: keyboard) }
+        return await paste(ours, on: pasteboard, into: live, in: keyboard, keepsOnClipboard: keepsOnClipboard,
+                           shouldPaste: shouldPaste, stillFocused: {
+            if let window, keyboard.focusedWindow.map({ CFEqual($0, window) }) != true { return false }
+            if field != nil {
+                guard let live, let now = keyboard.focusedField, isIn(now, live, keyboard) else { return false }
+            }
+            return NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
+        }, keys: sendCommandV)
     }
 
     // MARK: - Whether the field took it
@@ -93,7 +131,7 @@ enum Paster {
         /// called it pasted), but so do terminals, which take ⌘V all the
         /// same. So ⌘V still goes out, and the field is looked at afterwards.
         case readOnly
-        /// Says nothing: ⌘V as always.
+        /// No editability information. Sending ⌘V alone cannot confirm a paste.
         case unknown
     }
 
@@ -114,59 +152,98 @@ enum Paster {
 
     /// What a field's answers come to; `AppKeyboard` asks, this decides.
     static func editability(valueSettable: Bool?, insideEditableWeb: Bool, enabled: Bool?, role: String?) -> Editability {
-        if valueSettable == true || insideEditableWeb { return .editable }
         if enabled == false { return .disabled }
+        if valueSettable == true || insideEditableWeb { return .editable }
         guard valueSettable == false, let role, textRoles.contains(role) else { return .unknown }
         return .readOnly
     }
 
-    /// ⌘V into the field the keyboard is back in, then the clipboard handed
-    /// back or kept. A field switched off gets no ⌘V; one that says it is
-    /// read-only is looked at for up to `settle` seconds, and if nothing in
-    /// it changed the transcript was not inserted: it stays on the clipboard.
-    ///
-    /// Fields that say they are editable are not looked at. In web views a
-    /// terminal or a code editor types into a hidden helper field that is
-    /// emptied after every input (xterm.js, Monaco): it looks the same after
-    /// a paste that worked, and calling that a failure would put the
-    /// transcript over the user's clipboard on every dictation there.
-    /// `settle` is a second: the wait ends as soon as the field changes (a
-    /// local terminal echoes in 0.05 s), and a terminal over a slow ssh link
-    /// may take longer than half a second to show the paste, which a shorter
-    /// wait took for a refusal and left the transcript over the clipboard.
-    /// The handback's own second only starts after it.
+    /// Match the actual edit, not just a blinking caret, an unrelated
+    /// keystroke or an editor that stopped answering. AX ranges use UTF-16.
+    static func received(_ text: String, before: FieldText, after: FieldText) -> Bool {
+        guard before != after else { return false }
+        let length = (text as NSString).length
+        if let old = before.value, let new = after.value {
+            if let selection = before.selection {
+                let source = old as NSString
+                guard selection.location >= 0, selection.location <= source.length, selection.length >= 0,
+                      selection.length <= source.length - selection.location else { return false }
+                let expected = source.replacingCharacters(in: selection, with: text)
+                return expected == new && (old != new || after.selection == NSRange(location: selection.location + length, length: 0))
+            }
+            return new.components(separatedBy: text).count > old.components(separatedBy: text).count
+        }
+        // Large fields may only expose the count and insertion point.
+        guard let selection = before.selection, let start = before.characters, let end = after.characters,
+              selection.location >= 0, selection.location <= start, selection.length >= 0,
+              selection.length <= start - selection.location, start <= Int.max - length else { return false }
+        return end == start - selection.length + length
+            && after.selection == NSRange(location: selection.location + length, length: 0)
+    }
+
     static func paste(_ ours: Int, on pasteboard: NSPasteboard, into field: AXUIElement?, in keyboard: some KeyboardPlace,
-                      keepsOnClipboard: Bool, settle: TimeInterval = 1.0, shouldPaste: () -> Bool = { true }, keys: () -> Void) -> Outcome {
+                      keepsOnClipboard: Bool, settle: TimeInterval = 2.5, shouldPaste: () -> Bool = { true },
+                      stillFocused: () -> Bool = { true }, keys: () -> Void) async -> Outcome {
         let editability = field.map { keyboard.editability(of: $0) } ?? .unknown
         guard shouldPaste() else { return cancel(ours, on: pasteboard) }
         if editability == .disabled {
-            return abandon(ours, .clipboardOnly(de("Auf der Zwischenablage, das Textfeld nimmt gerade keinen Text an.", en: "On the clipboard, the text field does not take text right now.")), on: pasteboard)
+            return abandon(ours, .clipboardOnly(de("Das Textfeld ist deaktiviert.", en: "The text field is disabled.")), on: pasteboard)
         }
-        // Read before ⌘V: afterwards it may already show the paste.
-        let before = editability == .readOnly ? field.flatMap { keyboard.text(of: $0) } : nil
+        let before = field.flatMap { keyboard.text(of: $0) }
+        guard stillFocused() else {
+            return abandon(ours, .clipboardOnly(de("Textfeld gewechselt.", en: "The focused field changed.")), on: pasteboard)
+        }
         guard shouldPaste() else { return cancel(ours, on: pasteboard) }
-        // Activation and focus restoration run the main loop. A copy made
-        // meanwhile belongs to the user; sending ⌘V would insert that copy
-        // and incorrectly call this transcript delivered.
-        guard pasteboard.changeCount == ours else {
+        guard let loan = loans[pasteboard.name], loan.ours == ours, pasteboard.changeCount == ours else {
             return abandon(ours, .notPasted(de("Zwischenablage geändert", en: "Clipboard changed")), on: pasteboard)
         }
+        let receipt = loan.receipt
         keys()
-        if let field, let before {
-            waitUntil(timeout: settle) { keyboard.text(of: field) != before }
-            // A field that stopped answering is taken at its word, as one
-            // that never answered is.
-            if keyboard.text(of: field) == before {
-                return abandon(ours, .clipboardOnly(de("Auf der Zwischenablage, das Textfeld hat den Text nicht angenommen.", en: "On the clipboard, the text field did not take the text.")), on: pasteboard)
+        // The destination may be busy for seconds. Yield to AppKit while
+        // waiting so the pasteboard can service the request. A reader alone
+        // (e.g. a clipboard manager) does not prove that the field changed.
+        let deadline = ContinuousClock.now + .seconds(settle)
+        var verified = false
+        var last: FieldText?
+        var delay = 15
+        repeat {
+            // Accessibility calls are synchronous. If the editor is waiting
+            // for our promised data, service that first instead of blocking
+            // each app on the other. Clipboard readers can include managers.
+            if receipt.read, let field, let before {
+                last = keyboard.text(of: field)
+                if let last, received(receipt.text, before: before, after: last) {
+                    verified = true
+                    break
+                }
             }
+            if Task.isCancelled || pasteboard.changeCount != ours || ContinuousClock.now >= deadline { break }
+            try? await Task.sleep(for: .milliseconds(delay))
+            delay = min(delay * 2, 120)
+        } while true
+
+        if !verified, editability == .readOnly, let before, last == before, pasteboard.changeCount == ours {
+            return abandon(ours, .clipboardOnly(de("Text nicht angenommen.", en: "The field did not take the text.")), on: pasteboard)
         }
         if keepsOnClipboard {
-            // Nothing to give back: the transcript stays, as chosen.
-            if loan?.ours == ours { loan = nil }
+            materialize(ours, on: pasteboard)
         } else {
-            handBackSoon(ours, on: pasteboard)
+            handBackSoon(ours, on: pasteboard, waitForRead: !verified)
         }
-        return .pasted
+        return verified ? .pasted : .unconfirmed
+    }
+
+    /// Promising the string lets us observe the first actual clipboard read.
+    /// No polling of clipboard contents, and no global event monitor.
+    private final class Receipt: NSObject, NSPasteboardItemDataProvider {
+        let text: String
+        private let lock = NSLock()
+        private var requested = false
+        var read: Bool { lock.withLock { requested } }
+        init(_ text: String) { self.text = text }
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            if item.setString(text, forType: type) { lock.withLock { requested = true } }
+        }
     }
 
     // MARK: - The clipboard on loan
@@ -174,13 +251,15 @@ enum Paster {
     /// What the user had on the clipboard before the transcript took its
     /// place, and whether it is satz's to give back.
     private struct Loan {
+        let receipt: Receipt
         let previous: [NSPasteboardItem]
         /// The pasteboard's change count right after the transcript went on
         /// it. While the count is still this, nobody has copied anything since.
         let ours: Int
         var restore: Task<Void, Never>?
     }
-    private static var loan: Loan?
+    // Change counts are unique only within a single pasteboard.
+    private static var loans: [NSPasteboard.Name: Loan] = [:]
 
     /// Puts `text` on the clipboard and remembers what was there. Returns the
     /// change count that says the transcript is still what is on it.
@@ -191,23 +270,39 @@ enum Paster {
         // transcript is still what is on the clipboard: something copied in
         // between is the user's, and is what comes back this time.
         let previous: [NSPasteboardItem]
-        if let loan, pasteboard.changeCount == loan.ours {
+        let initial = pasteboard.changeCount
+        if let loan = loans[pasteboard.name], pasteboard.changeCount == loan.ours {
             previous = loan.previous
         } else {
             previous = copy(of: pasteboard)
         }
-        loan?.restore?.cancel()
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        let receipt = Receipt(text)
+        let item = NSPasteboardItem()
+        guard item.setDataProvider(receipt, forTypes: [.string]), pasteboard.changeCount == initial else { return -1 }
+        loans[pasteboard.name]?.restore?.cancel()
+        loans[pasteboard.name] = nil
+        let cleared = pasteboard.clearContents()
+        guard pasteboard.writeObjects([item]) else {
+            putBack(previous, on: pasteboard, ifStill: cleared)
+            return -1
+        }
         let ours = pasteboard.changeCount
-        loan = Loan(previous: previous, ours: ours)
+        loans[pasteboard.name] = Loan(receipt: receipt, previous: previous, ours: ours)
         return ours
+    }
+
+    /// Fulfil a promised item before releasing its provider. Clipboard
+    /// fallbacks and explicitly kept dictations must survive quitting.
+    private static func materialize(_ ours: Int, on pasteboard: NSPasteboard) {
+        guard loans[pasteboard.name]?.ours == ours else { return }
+        if pasteboard.changeCount == ours { _ = pasteboard.string(forType: .string) }
+        loans[pasteboard.name] = nil
     }
 
     /// The paste did not go out: the transcript stays on the clipboard as the
     /// fallback, and nothing is given back over it.
     private static func abandon(_ ours: Int, _ outcome: Outcome, on pasteboard: NSPasteboard) -> Outcome {
-        if loan?.ours == ours { loan = nil }
+        materialize(ours, on: pasteboard)
         if case .clipboardOnly = outcome, pasteboard.changeCount != ours {
             return .notPasted(de("Zwischenablage geändert", en: "Clipboard changed"))
         }
@@ -217,30 +312,35 @@ enum Paster {
     /// No key was sent: cancel only this delivery's loan, never a newer
     /// copy or another delivery that arrived while focus was being restored.
     private static func cancel(_ ours: Int, on pasteboard: NSPasteboard) -> Outcome {
-        if loan?.ours == ours { restorePendingNow(on: pasteboard) }
+        if loans[pasteboard.name]?.ours == ours { restorePendingNow(on: pasteboard) }
         return .notPasted(de("Abgebrochen", en: "Cancelled"))
     }
 
-    /// Gives the clipboard back a second from now.
-    static func handBackSoon(_ ours: Int, on pasteboard: NSPasteboard, after delay: Duration = .seconds(1)) {
+    /// Even after a timeout, do not put unrelated clipboard data in
+    /// front of a late reader. Restore after a read, a user copy or quit.
+    static func handBackSoon(_ ours: Int, on pasteboard: NSPasteboard, after delay: Duration = .seconds(1), waitForRead: Bool = false) {
         // The loan may be another paste's by now.
-        guard loan?.ours == ours else { return }
-        // A second, not 400 ms: a busy app (Word, a remote desktop) took ⌘V
-        // after the old clipboard was back and pasted that instead.
-        loan?.restore = Task { @MainActor in
+        guard loans[pasteboard.name]?.ours == ours else { return }
+        loans[pasteboard.name]?.restore = Task { @MainActor in
+            // A completely ignored shortcut must not leave the clipboard
+            // borrowed forever. The card still has Copy on a timeout.
+            let deadline = ContinuousClock.now + .seconds(12)
+            while waitForRead, let active = loans[pasteboard.name], active.ours == ours,
+                  !active.receipt.read, pasteboard.changeCount == ours, ContinuousClock.now < deadline {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loans[pasteboard.name]?.ours == ours else { return }
             restorePendingNow(on: pasteboard)
         }
     }
 
-    /// Gives the clipboard back at once, if a paste has it on loan. Also for
-    /// quitting: the second's wait would never end, and the transcript would
-    /// stay where the user's own clipboard was.
+    /// Also used on quit, when a delayed handback cannot run.
     static func restorePendingNow(on pasteboard: NSPasteboard = .general) {
-        guard let pending = loan else { return }
+        guard let pending = loans[pasteboard.name] else { return }
         pending.restore?.cancel()
-        loan = nil
+        loans[pasteboard.name] = nil
         putBack(pending.previous, on: pasteboard, ifStill: pending.ours)
     }
 
@@ -289,8 +389,7 @@ enum Paster {
 
     /// What bringing the keyboard back came to.
     enum Restoration: Equatable {
-        /// The keyboard is where the dictation started, or the app does not say
-        /// where it is and is left as it is.
+        /// The known window and field were restored.
         case restored
         /// The window was closed or will not come forward.
         case windowGone
@@ -300,8 +399,8 @@ enum Paster {
     }
 
     /// Whether the keyboard is back in the window and field the dictation
-    /// started in. Apps that do not say where their keyboard is are left as
-    /// they are.
+    /// started in. Losing a known destination is different from never
+    /// having had the information (some apps expose no field).
     static func bringBack(window: AXUIElement?, field: AXUIElement?, in keyboard: some KeyboardPlace) -> Bool {
         restoreKeyboard(window: window, field: field, in: keyboard) == .restored
     }
@@ -309,9 +408,9 @@ enum Paster {
     /// Brings the window and field the dictation started in back, if the user
     /// went to another window or field of the same app meanwhile.
     static func restoreKeyboard(window: AXUIElement?, field: AXUIElement?, in keyboard: some KeyboardPlace) -> Restoration {
-        guard let window else { return .restored }
-        guard let now = keyboard.focusedWindow else { return .restored }
-        if !CFEqual(now, window) {
+        let current = keyboard.focusedWindow
+        if window != nil && current == nil { return .windowGone }
+        if let window, let now = current, !CFEqual(now, window) {
             // Still there? A closed window answers no more.
             guard keyboard.exists(window) else { return .windowGone }
             keyboard.bringForward(window)
@@ -327,10 +426,9 @@ enum Paster {
         let accepted = keyboard.requestFocus(field)
         waitUntil(timeout: 0.2) { keyboard.focusedField.map { isIn($0, field, keyboard) } ?? false }
         guard let focused = keyboard.focusedField else {
-            // The app names no focused field to check against: its answer is
-            // all there is.
-            if !accepted { Log.note("paste: field refused, the app names no focused field and refused the request") }
-            return accepted ? .restored : .fieldRefused
+            // Receiving a successful response to a focus request is not
+            // sufficient if we cannot establish where the keyboard ended up.
+            return .fieldRefused
         }
         if isIn(focused, field, keyboard) { return .restored }
         // Electron apps rebuild their accessibility objects while the user
@@ -348,6 +446,14 @@ enum Paster {
         // Why, without any text: the next report says which case it was.
         Log.note("paste: field refused, captured \(gone ? "gone" : "still there") \(then?.summary ?? "unknown"), keyboard in \(there?.summary ?? "unknown"), request \(accepted ? "accepted" : "refused")")
         return .fieldRefused
+    }
+
+    private static func resolvedField(_ field: AXUIElement, in keyboard: some KeyboardPlace) -> AXUIElement? {
+        guard let now = keyboard.focusedField else { return nil }
+        if isIn(now, field, keyboard) { return field }
+        guard !keyboard.exists(field), let original = rememberedPrint(of: field),
+              let current = keyboard.fingerprint(of: now), original.matches(current) else { return nil }
+        return now
     }
 
     /// Whether the keyboard is in `field` or in a part of it: some web views

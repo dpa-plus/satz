@@ -102,9 +102,9 @@ struct FieldRestoreTests {
         #expect(Paster.bringBack(window: K.window, field: K.captured, in: keyboard))
     }
 
-    @Test func anAppThatNamesNoFocusedFieldIsTakenAtItsAnswer() {
+    @Test func anAcceptedRequestWithoutACheckableDestinationIsNotEnough() {
         let accepting = StubbornKeyboard(accepts: true, takesKeyboard: true, namesFocusedField: false)
-        #expect(Paster.bringBack(window: K.window, field: K.captured, in: accepting))
+        #expect(!Paster.bringBack(window: K.window, field: K.captured, in: accepting))
     }
 
     @Test func nothingIsAskedWhereTheKeyboardAlreadyIs() {

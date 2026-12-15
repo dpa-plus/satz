@@ -101,7 +101,7 @@ struct CardView: View {
     /// Phases in which the card can show text at all.
     private var canHoldText: Bool {
         switch session.phase {
-        case .idle, .discarded, .clipboard, .notCleaned: false
+        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned: false
         default: true
         }
     }
@@ -110,7 +110,7 @@ struct CardView: View {
     private var showsText: Bool {
         guard preferences.showsText, session.hasRealText else { return false }
         switch session.phase {
-        case .idle, .discarded, .clipboard, .notCleaned: return false
+        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned: return false
         default: return true
         }
     }
@@ -132,8 +132,10 @@ private struct Strip: View {
     var body: some View {
         HStack(spacing: 8) {
             middle
-            microphone
-            eye
+            if session.phase != .unconfirmed {
+                microphone
+                eye
+            }
             close
         }
         .padding(.leading, 14)
@@ -206,6 +208,16 @@ private struct Strip: View {
             .buttonStyle(.plain)
             .font(Typography.text(13, .semibold))
             .foregroundStyle(theme.accent)
+            Spacer(minLength: 4)
+        case .unconfirmed:
+            label(de("Einfügen prüfen", en: "Check paste"))
+            Button(de("Kopieren", en: "Copy"), action: session.copyUnconfirmed)
+                .buttonStyle(.plain)
+                .font(Typography.text(13, .semibold))
+                .foregroundStyle(theme.accentLabel)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Capsule().fill(theme.accent))
             Spacer(minLength: 4)
         case .clipboard:
             Image(systemName: "doc.on.clipboard")

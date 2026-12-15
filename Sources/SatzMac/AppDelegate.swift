@@ -209,9 +209,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             Log.note("insert from the menu into \(target?.localizedName ?? "?"): test mode, not pasted")
                             return
                         }
-                        let outcome = Paster.deliver(text, into: target, window: place.window, field: place.field,
-                                                     keepsOnClipboard: preferences.keepsOnClipboard)
-                        Log.note("insert from the menu into \(target?.localizedName ?? "?"): \(outcome == .pasted ? "sent ⌘V" : "clipboard only")")
+                        Task {
+                            let outcome = await Paster.deliver(text, into: target, window: place.window, field: place.field,
+                                                               keepsOnClipboard: preferences.keepsOnClipboard)
+                            if outcome == .unconfirmed { session.showUnconfirmed(text) }
+                            Log.note("insert from the menu: \(outcome == .pasted ? "confirmed" : "not confirmed")")
+                        }
                     },
                     quit: { NSApp.terminate(nil) }
                 )

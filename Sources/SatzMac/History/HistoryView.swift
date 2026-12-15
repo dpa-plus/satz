@@ -22,7 +22,7 @@ struct HistoryView: View {
                 quiet(de("Der Verlauf ist aus. In den Einstellungen lässt er sich wieder einschalten.",
                          en: "History is off. It can be switched back on in Settings."))
             } else if history.entries.isEmpty {
-                EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode)
+                if history.storageWarningTitle == nil { EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode) }
             } else if shown.isEmpty {
                 quiet(de("Nichts gefunden für „\(query)“.", en: "Nothing found for “\(query)”."))
             } else if isSnapshot {
@@ -261,6 +261,7 @@ private struct HistoryRow: View {
 
     private var meta: String {
         let time = entry.date.formatted(date: .omitted, time: .shortened)
+        if entry.pasteUnconfirmed == true { return de("Einfügen unbestätigt", en: "Paste unconfirmed") + " · " + time }
         let place = entry.pasted ? (entry.app ?? de("Eingefügt", en: "Pasted")) : de("Zwischenablage", en: "Clipboard")
         return "\(place) · \(time)"
     }

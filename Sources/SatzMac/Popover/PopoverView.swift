@@ -29,7 +29,7 @@ struct PopoverView: View {
                 if history.entries.count > History.shownInMenu {
                     ShowAllRow(count: history.entries.count, open: actions.openHistory)
                 }
-            } else if discarded.last == nil {
+            } else if discarded.last == nil && history.storageWarningTitle == nil {
                 EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode)
             }
 
@@ -155,7 +155,7 @@ private struct LatestCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 8) {
-                Image(systemName: entry.pasted ? "checkmark" : "doc.on.clipboard")
+                Image(systemName: entry.pasteUnconfirmed == true ? "questionmark.circle" : entry.pasted ? "checkmark" : "doc.on.clipboard")
                     .font(.system(size: 11, weight: .semibold))
                 Text(meta)
                     .font(Typography.text(13))
@@ -171,6 +171,7 @@ private struct LatestCard: View {
 
     private var meta: String {
         let time = entry.date.formatted(date: .omitted, time: .shortened)
+        if entry.pasteUnconfirmed == true { return de("Einfügen unbestätigt", en: "Paste unconfirmed") + " · " + time }
         return "\(entry.pasted ? (entry.app ?? de("Eingefügt", en: "Pasted")) : de("Zwischenablage", en: "Clipboard")) · \(time)"
     }
 }

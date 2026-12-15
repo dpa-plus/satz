@@ -37,6 +37,8 @@ enum SnapshotRenderer {
             ("setup-key", .german, { AnyView(setupSheet(.key).environment(\.theme, .light)) }),
             ("settings-local", .german, { AnyView(localSettingsSheet.environment(\.theme, .dark)) }),
             ("settings-local-en", .english, { AnyView(localSettingsSheet.environment(\.theme, .light)) }),
+            ("settings-local-cleanup", .german, { AnyView(settingsSheet(.local, cleanup: true).environment(\.theme, .light)) }),
+            ("settings-local-cleanup-en", .english, { AnyView(settingsSheet(.local, cleanup: true).environment(\.theme, .dark)) }),
             ("settings-local-bark", .german, { AnyView(localBarkSheet.environment(\.theme, .dark)) }),
             ("settings-local-bark-en", .english, { AnyView(localBarkSheet.environment(\.theme, .light)) }),
             ("settings-local-browse", .german, { AnyView(localBrowseSheet.environment(\.theme, .dark)) }),
@@ -238,6 +240,7 @@ enum SnapshotRenderer {
             card(.failed("Keine Verbindung", canRetry: true), text: text)
             card(.discarded)
             card(.clipboard)
+            card(.unconfirmed)
             card(.notCleaned)
         }
         .padding(28)

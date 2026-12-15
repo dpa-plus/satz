@@ -451,7 +451,8 @@ private struct ProbeStep: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var text = ""
-    @State private var seen: History.Entry.ID?
+    @State private var opened = Date()
+    @State private var clipboardOnly: Bool?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -467,6 +468,12 @@ private struct ProbeStep: View {
                 }
             }
         }
+
+        Text(de("Diktiere einen Satz. Prüfe das automatische Einfügen anschließend in einer anderen App.",
+                en: "Dictate a sentence. To check automatic paste, try it in another app afterwards."))
+            .font(Typography.text(13))
+            .foregroundStyle(theme.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
         Group {
             if isSnapshot {
@@ -487,43 +494,25 @@ private struct ProbeStep: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(theme.cardBorder, lineWidth: 1.5))
 
         HStack(spacing: 8) {
-            if arrived {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(theme.accent)
-                Text(de("Angekommen", en: "Arrived")).font(Typography.text(15, .semibold)).foregroundStyle(theme.ink)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(de("Text im Feld", en: "Text in field"))
+            } else if let clipboardOnly {
+                Text(!clipboardOnly
+                     ? de("Erkannt. Einfügen prüfen.", en: "Recognized. Check paste.")
+                     : de("Erkannt. Hier mit ⌘V einfügen.", en: "Recognized. Paste here with ⌘V."))
             }
             Spacer()
-            if arrived {
-                Button(de("Fertig", en: "Done"), action: onDone).buttonStyle(AccentButtonStyle(height: 42))
-            } else {
-                Button(de("Fertig", en: "Done"), action: onDone).buttonStyle(.outline)
-            }
+            Button(de("Fertig", en: "Done"), action: onDone).buttonStyle(AccentButtonStyle(height: 42))
         }
-        .onAppear {
-            seen = history.entries.first?.id
-            focused = true
+        .font(Typography.text(14, .semibold))
+        .foregroundStyle(theme.ink)
+        .onAppear { focused = true }
+        .onChange(of: history.entries.first?.id) { _, _ in
+            // A history event proves transcription only. Never fill this
+            // editor or overwrite what the user typed to simulate a paste.
+            guard let entry = history.entries.first, entry.date >= opened else { clipboardOnly = nil; return }
+            clipboardOnly = !entry.pasted && entry.pasteUnconfirmed != true
         }
-        .onChange(of: history.entries.first?.id) { _, newest in
-            // The dictation lands here when pasting works. When it only reached
-            // the clipboard, show it anyway: the point is that it arrived.
-            guard newest != seen, let entry = history.entries.first else { return }
-            seen = newest
-            guard entry.pasted else {
-                if !text.contains(entry.text) { text = entry.text }
-                return
-            }
-            // The paste is a keystroke that lands a moment after the history
-            // entry. Filling the field at once and then getting the paste put
-            // the sentence in twice; it is only filled in if no paste came.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                if !text.contains(entry.text) { text = entry.text }
-            }
-        }
-    }
-
-    private var arrived: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Two caps for "twice".

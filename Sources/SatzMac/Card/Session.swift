@@ -35,6 +35,9 @@ final class Session {
         case discarded
         /// Pasting was not possible, so the text waits on the clipboard.
         case clipboard
+        /// Only a shortcut was observed. Offer Copy without guessing about
+        /// a second paste, even if the user has turned history off.
+        case unconfirmed
         /// The original was pasted because cleanup did not work; the reason
         /// is in the history and the log.
         case notCleaned
@@ -98,8 +101,10 @@ final class Session {
     /// Test mode: receives the finished text instead of it being pasted.
     @ObservationIgnored var deliverOverride: ((String) -> Void)?
     /// The external paste boundary; injected checks never send real keys.
-    @ObservationIgnored var pasteText: @MainActor (String, NSRunningApplication?, AXUIElement?, AXUIElement?, Bool, () -> Bool) -> Paster.Outcome = {
-        Paster.deliver($0, into: $1, window: $2, field: $3, keepsOnClipboard: $4, shouldPaste: $5)
+    @ObservationIgnored private(set) var recoveryText: String?
+    @ObservationIgnored var copyText: (String) -> Void = { Clipboard.put($0) }
+    @ObservationIgnored var pasteText: @MainActor (String, NSRunningApplication?, AXUIElement?, AXUIElement?, Bool, () -> Bool) async -> Paster.Outcome = {
+        await Paster.deliver($0, into: $1, window: $2, field: $3, keepsOnClipboard: $4, shouldPaste: $5)
     }
     @ObservationIgnored var cardHasKeyboard: () -> Bool = { NSApp.keyWindow != nil }
     /// Cleans up the finished text while cleanup is on; the app's runs the
@@ -201,7 +206,7 @@ final class Session {
     /// The shortcut went down.
     func press() {
         switch (preferences.triggerMode, phase) {
-        case (_, .idle), (_, .discarded), (_, .clipboard), (_, .notCleaned): begin()
+        case (_, .idle), (_, .discarded), (_, .clipboard), (_, .unconfirmed), (_, .notCleaned): begin()
         case (.tap, .listening), (.tap, .paused): finish()
         // Pressed again while the microphone is still opening (a slow
         // Bluetooth headset takes a second): kept, and done once it is open.
@@ -272,7 +277,7 @@ final class Session {
     func discard() {
         switch phase {
         case .idle: return
-        case .discarded, .clipboard, .notCleaned:
+        case .discarded, .clipboard, .unconfirmed, .notCleaned:
             close()
             return
         default: break
@@ -320,7 +325,7 @@ final class Session {
     /// Whether a discarded dictation can come back now: not over one that is
     /// still going.
     var canRestore: Bool {
-        canBegin() && (phase == .idle || phase == .discarded || phase == .clipboard || phase == .notCleaned)
+        canBegin() && (phase == .idle || phase == .discarded || phase == .clipboard || phase == .unconfirmed || phase == .notCleaned)
     }
 
     /// Brings a discarded dictation back, paused, from the card or the menu.
@@ -385,12 +390,19 @@ final class Session {
     /// The user is about to change `range`. False refuses the change.
     func userWillEdit(_ range: NSRange) -> Bool {
         switch phase {
-        case .finishing, .discarded, .clipboard, .notCleaned, .idle: return false
+        case .finishing, .discarded, .clipboard, .unconfirmed, .notCleaned, .idle: return false
         default: break
         }
         // The placeholders are satz's, not part of the text, and typing
         // inside one would split it in two.
-        guard !containsMarker(range), !isInsideMarker(range.location) else { return false }
+        // Select All in the native editor includes the invisible bookkeeping
+        // behind the ellipsis. Once paused audio is final, replacing the whole
+        // draft can safely remove it. Resume will create a fresh marker.
+        if containsMarker(range) {
+            guard phase == .paused, range.location == 0, range.length == text.length,
+                  stopping.isEmpty, inFlight.isEmpty,
+                  segments.values.allSatisfy({ $0.failure == nil && $0.audio.count == $0.transcribed }) else { return false }
+        } else if isInsideMarker(range.location) { return false }
         for id in segments.keys where touches(range, segment: id) {
             freeze(id)
         }
@@ -660,28 +672,24 @@ final class Session {
         // Hide the card to give the keyboard back, but keep the draft and
         // audio until the delivery has a recoverable outcome.
         onClose()
-        guard cardHadKeyboard else {
-            paste(output, into: origin, window: window, field: field, original: original, cleanup: cleanup)
-            return
-        }
-        // The keyboard has to get back to the other app before ⌘V, or the
-        // keystroke lands nowhere and the clipboard is then restored over it.
-        origin?.activate()
+        // A click in the editor gave the card the keyboard. Give the
+        // original app time to take it back before the final focus check.
+        if cardHadKeyboard { origin?.activate() }
         let token = sessionToken
         Task {
-            try? await Task.sleep(for: .milliseconds(150))
+            if cardHadKeyboard { try? await Task.sleep(for: .milliseconds(150)) }
             guard token == sessionToken, phase == .finishing else { return }
-            paste(output, into: origin, window: window, field: field, original: original, cleanup: cleanup)
+            await paste(output, into: origin, window: window, field: field, original: original, cleanup: cleanup)
         }
     }
 
     private func paste(_ output: String, into origin: NSRunningApplication?, window: AXUIElement?, field: AXUIElement?,
-                       original: String? = nil, cleanup: CleanupResult? = nil) {
+                       original: String? = nil, cleanup: CleanupResult? = nil) async {
         // Which app is in front at the moment of ⌘V tells whether a paste
         // that did not arrive went to the wrong place or nowhere. Never the text.
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
         let token = sessionToken
-        let outcome = pasteText(output, origin, window, field, preferences.keepsOnClipboard, {
+        let outcome = await pasteText(output, origin, window, field, preferences.keepsOnClipboard, {
             token == self.sessionToken && self.phase == .finishing
         })
         let cleaned = cleanup.map { $0.outcome() }
@@ -689,7 +697,7 @@ final class Session {
         // discard or another session in that interval owns the card now.
         guard token == sessionToken, phase == .finishing else {
             if case .notPasted = outcome { return }
-            history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned)
+            history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned, pasteUnconfirmed: outcome == .unconfirmed)
             return
         }
         if case .notPasted(let reason) = outcome {
@@ -701,9 +709,11 @@ final class Session {
         }
         let startNext = startWhenDone
         close()
-        Log.note("paste: \(outcome == .pasted ? "sent ⌘V" : "clipboard only") into \(origin?.localizedName ?? "?"), front was \(front), \(output.count) characters")
-        history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned)
-        if case .clipboardOnly(let reason) = outcome {
+        Log.note("paste: \(outcome == .pasted ? "confirmed" : outcome == .unconfirmed ? "unconfirmed" : "clipboard only") into \(origin?.localizedName ?? "?"), front was \(front), \(output.count) characters")
+        history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned, pasteUnconfirmed: outcome == .unconfirmed)
+        if outcome == .unconfirmed {
+            showUnconfirmed(output)
+        } else if case .clipboardOnly(let reason) = outcome {
             Log.note(reason)
             // A new dictation started in the moment before: it stays.
             guard phase == .idle else { return }
@@ -718,6 +728,23 @@ final class Session {
             tellNotCleaned()
         }
         if startNext { begin() }
+    }
+
+    func showUnconfirmed(_ text: String) {
+        guard phase == .idle else { return }
+        recoveryText = text
+        phase = .unconfirmed
+        onOpen()
+        // With history disabled there is no other way back to this text.
+        if history.limit > 0 { closeLater(after: .seconds(8)) }
+    }
+
+    func copyUnconfirmed() {
+        guard phase == .unconfirmed, let recoveryText else { return }
+        copyText(recoveryText)
+        self.recoveryText = nil
+        phase = .clipboard
+        closeLater(after: .seconds(3))
     }
 
     /// "Nicht aufgeräumt" for a moment after the paste, like the clipboard's
@@ -804,7 +831,10 @@ final class Session {
                 // Nothing back for audio with speech in it is a failure, not
                 // silence: applied, it wiped the text this spot already had,
                 // and "Nichts gehört" then threw the audio away.
-                if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, SpeechGate.hasSpeech(audio) {
+                // A spoken formatting command can intentionally produce only
+                // newlines. An empty provider answer still needs a retry.
+                let lineBreak = !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && transcript.contains("\n")
+                if !lineBreak, transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, SpeechGate.hasSpeech(audio) {
                     Log.note(String(format: "empty answer for %.1f s of speech, kept for another try", Double(covered) / 16_000))
                     segments[id]?.failure = de("Nichts verstanden", en: "Not understood")
                 } else {
@@ -1083,6 +1113,7 @@ final class Session {
 
     private func reset() {
         pendingDelivery = nil
+        recoveryText = nil
         startWhenDone = false
         transcriptionFailed = false
         microphoneLost = false
