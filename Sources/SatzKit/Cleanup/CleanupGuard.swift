@@ -61,7 +61,7 @@ public enum CleanupGuard {
         // as the number it is, a sign with its number), no negation lost or
         // added.
         guard keepsNumbers(original, answer), keepsNegations(original, answer),
-              keepsNumericContext(original, answer, flexible: level != .punctuation) else { return false }
+              keepsContext(original, answer, flexible: level != .punctuation, vocabulary: vocabulary) else { return false }
         // "Every word stays": the same words in the same places, so no word
         // added, dropped, merged, moved or said fewer times. Only a spelling
         // fix may differ, or a word of the vocabulary. The words never see a
@@ -612,7 +612,7 @@ public enum CleanupGuard {
         }.map(\.element)
     }
 
-    private static func keepsNumericContext(_ original: String, _ answer: String, flexible: Bool) -> Bool {
+    private static func keepsContext(_ original: String, _ answer: String, flexible: Bool, vocabulary: [String]) -> Bool {
         // German articles alone must not restrict ordinary prose smoothing.
         let articles: Set<Word> = Set(["ein", "eine", "einen", "einem", "einer"].map(word))
         let units = Set("euro euros eur dollar dollars usd pfund franken sekunde sekunden minute minuten stunde stunden tag tage tagen woche wochen monat monate monaten jahr jahre jahren meter metern kilometer kilometern zentimeter millimeter liter litern milliliter gramm gramme grammen kilogramm tonne tonnen m cm mm km g kg mg µg μg l ml s min h second seconds hour hours day days week weeks month months year years pound pounds ounce ounces liter liters litre litres milliliter milliliters gram grams kilogram kilograms ton tons prozent prozente prozenten promille grad grade graden celsius fahrenheit milligramm milligramme milligrammen mikrogramm mikrogramme mikrogrammen percent percentage permille degree degrees milligram milligrams microgram micrograms".split(separator: " ").map(String.init))
@@ -624,10 +624,12 @@ public enum CleanupGuard {
                         && units.contains(String(String.UnicodeScalarView(list[index + 1])))
                 } || lowered(text).range(of: #"\b(?:ein|eine|einen|einem|einer)\s*[\p{Sc}%‰‱°]"#, options: .regularExpression) != nil
         }
-        if !numeric(original), !numeric(answer) { return true }
+        if !numeric(original), !numeric(answer) { return keepsProseContext(original, answer, vocabulary) }
         let said = numericContext(original, answer: false, flexible: flexible)
         let out = numericContext(answer, answer: true, flexible: flexible)
-        if !said.contains(where: { $0.kind == .number }), !out.contains(where: { $0.kind == .number }) { return true }
+        if !said.contains(where: { $0.kind == .number }), !out.contains(where: { $0.kind == .number }) {
+            return keepsProseContext(original, answer, vocabulary)
+        }
         return said.count == out.count && zip(said, out).allSatisfy { part, kept in
             part.kind == kept.kind && part.value == kept.value && part.ordinal == kept.ordinal
                 && (part.format == nil || part.format == kept.format)
@@ -722,6 +724,137 @@ public enum CleanupGuard {
     /// morgen" into "ich komme morgen nicht".
     static func keepsNegations(_ original: String, _ answer: String) -> Bool {
         negationCount(answer) == negationCount(original)
+    }
+
+    // Date words and likely names need a stricter comparison than the overall
+    // word overlap. Keep this in sync with cleanup.ts and the shared cases.
+    private static let dates = Set((
+        "today tomorrow yesterday tonight monday tuesday wednesday thursday friday saturday sunday " +
+        "january february march april may june july august september october november december " +
+        "heute morgen uebermorgen gestern vorgestern montag dienstag mittwoch donnerstag freitag samstag sonntag " +
+        "januar februar maerz april mai juni juli august september oktober november dezember " +
+        "day week month year weekend morning afternoon evening night tag woche monat jahr wochenende vormittag nachmittag abend nacht"
+    ).split(separator: " ").map(String.init))
+    private static let when = Set((
+        "before after by until since next last this vor nach bis seit " +
+        "naechsten naechste naechster naechstes naechstem letzten letzte letzter letztes letztem diesen diese dieser dieses diesem"
+    ).split(separator: " ").map(String.init))
+    private static func calendar(_ list: [String]) -> [String] {
+        list.enumerated().compactMap { i, term in
+            if dates.contains(term) { return term }
+            return when.contains(term) && i + 1 < list.count && dates.contains(list[i + 1]) ? term : nil
+        }
+    }
+
+    private static let introductions = Set(
+        "to from for in with dear hi hello tell notify email call an von fuer nach mit hallo herr herrn frau"
+            .split(separator: " ").map(String.init))
+    private static let articles = Set("a an the der die das den dem ein eine einen einem einer".split(separator: " ").map(String.init))
+    private static let proseFillers = Set(fillers.map { String(String.UnicodeScalarView(folded(word($0)))) })
+    private static let contractions = ["cant": "can", "cannot": "can", "wont": "will", "aint": "is"]
+    private static func correction(_ term: String) -> Bool { term == "no" || term == "nein" }
+
+    private static func proseWords(_ text: String) -> [String] {
+        var result: [String] = []
+        for raw in strictWords(text) {
+            let term = String(String.UnicodeScalarView(raw))
+            if proseFillers.contains(term) || result.last == term { continue }
+            // "don't" and "do not" must have the same neighbours.
+            if negations.contains(raw), term.hasSuffix("nt") || term == "cannot" {
+                result.append(contractions[term] ?? String(term.dropLast(2)))
+                result.append("not")
+            } else {
+                result.append(term)
+            }
+        }
+        return result
+    }
+
+    private static func keepsProseContext(_ original: String, _ answer: String, _ vocabulary: [String]) -> Bool {
+        let spoken = proseWords(original), out = proseWords(answer)
+        if spoken == out { return true }
+        let retained = Set(out)
+        var said: [String] = []
+        var correctedProse = false
+        // Only fold a correction when the old choice was dropped and its replacement
+        // kept. This distinguishes “Monday, no, Tuesday” from “we have no budget”.
+        var i = 0
+        while i < spoken.count {
+            let term = spoken[i]
+            i += 1
+            if correction(term), said.count >= 2, i + 1 < spoken.count,
+               spoken[i] == said[said.count - 2], spoken[i + 1] == said.last {
+                i += 2
+                continue
+            }
+            if correction(term), let previous = said.last, !retained.contains(previous) {
+                let repeated = i + 1 < spoken.count && said.count > 1 && spoken[i] == said[said.count - 2]
+                let next = repeated ? i + 1 : i
+                if next < spoken.count, retained.contains(spoken[next]) {
+                    if !dates.contains(previous) || !dates.contains(spoken[next]) { correctedProse = true }
+                    said.removeLast()
+                    i = next
+                    continue
+                }
+            }
+            said.append(term)
+        }
+        if said == out { return true }
+        guard !correctedProse, calendar(said) == calendar(out) else { return false }
+
+        // Keep the action and object around each negative, even if the answer
+        // still has the right number of negations. Preserve short-reply handling.
+        func scopes(_ list: [String]) -> [ArraySlice<String>] {
+            var result: [ArraySlice<String>] = []
+            for (i, term) in list.enumerated() where negations.contains(word(term)) || (list.count >= 3 && correction(term)) {
+                result.append(list[max(0, i - 2)..<i])
+                result.append(list[i..<min(list.count, i + 4)])
+            }
+            return result
+        }
+        let before = scopes(said), after = scopes(out)
+        guard before.count == after.count else { return false }
+        for (lhs, rhs) in zip(before, after) {
+            guard lhs.count == rhs.count else { return false }
+            for (a, b) in zip(lhs, rhs) where !spellingFix(word(a), word(b)) { return false }
+        }
+
+        let existing = Set(said)
+        if !before.isEmpty, said.filter(retained.contains) != out.filter(existing.contains) { return false }
+
+        // ASR may omit all capitals. Include recipients and destinations even in
+        // lower case. Keep their order, and allow explicit vocabulary spellings.
+        func capitals(_ text: String) -> Set<String> {
+            var names = Set<String>()
+            for term in text.unicodeScalars.split(whereSeparator: { !isWordScalar($0) }) {
+                guard term.first?.properties.generalCategory == .uppercaseLetter,
+                      term.dropFirst().first?.properties.generalCategory == .lowercaseLetter else { continue }
+                for raw in strictWords(String(term)) { names.insert(String(String.UnicodeScalarView(raw))) }
+            }
+            return names
+        }
+        let titles = capitals(original), writtenTitles = capitals(answer)
+        let known = Set(vocabulary.flatMap(strictWords).map { String(String.UnicodeScalarView($0)) })
+        let substitution = said.count == out.count && zip(said, out).filter { $0 != $1 }.count == 1
+        var protectedWords = Set<String>()
+        for (i, term) in said.enumerated() where !articles.contains(term) {
+            if i == 0, ["can", "could", "would", "please", "bitte"].contains(term) { continue }
+            let introduced = i > 0 && introductions.contains(said[i - 1]) && retained.contains(said[i - 1])
+            let replaced = substitution && writtenTitles.contains(out[i]) && !spellingFix(word(term), word(out[i]))
+            if titles.contains(term) || replaced || introduced || known.contains(term) { protectedWords.insert(term) }
+        }
+        let expected = said.filter { protectedWords.contains($0) && (retained.contains($0) || known.contains($0)) }
+        guard expected == out.filter(protectedWords.contains) else { return false }
+        // A vocabulary spelling must resemble the missing name. Merely having a
+        // second contact in the vocabulary cannot authorise changing the recipient.
+        let missing = said.filter { protectedWords.contains($0) && !retained.contains($0) }
+        let replacements = out.filter { known.contains($0) && !existing.contains($0) }.map(word)
+        guard missing.count <= replacements.count else { return false }
+        for (name, replacement) in zip(missing, replacements) {
+            let letters = word(name)
+            guard zip(letters, letters.dropFirst()).contains(where: { index(of: [$0, $1], in: replacement) != nil }) else { return false }
+        }
+        return true
     }
 
     /// An obvious spelling fix: the same word, or both at least four letters

@@ -634,7 +634,7 @@ function numericContext(text: string, answer: boolean, flexible: boolean): Numer
     kept[i - 1]?.kind === 'word' && kept[i - 1].value === part.value))
 }
 
-function keepsNumericContext(original: string, answer: string, flexible: boolean): boolean {
+function keepsContext(original: string, answer: string, flexible: boolean, vocabulary: string[]): boolean {
   // German articles alone are prose, not a reason to restrict smoothing.
   const articles = new Set(['ein', 'eine', 'einen', 'einem', 'einer'])
   const units = new Set('euro euros eur dollar dollars usd pfund franken sekunde sekunden minute minuten stunde stunden tag tage tagen woche wochen monat monate monaten jahr jahre jahren meter metern kilometer kilometern zentimeter millimeter liter litern milliliter gramm gramme grammen kilogramm tonne tonnen m cm mm km g kg mg µg μg l ml s min h second seconds hour hours day days week weeks month months year years pound pounds ounce ounces liter liters litre litres milliliter milliliters gram grams kilogram kilograms ton tons prozent prozente prozenten promille grad grade graden celsius fahrenheit milligramm milligramme milligrammen mikrogramm mikrogramme mikrogrammen percent percentage permille degree degrees milligram milligrams microgram micrograms'.split(' '))
@@ -645,9 +645,9 @@ function keepsNumericContext(original: string, answer: string, flexible: boolean
       list.some((word, i) => articles.has(word) && units.has(list[i + 1])) ||
       /\b(?:ein|eine|einen|einem|einer)\s*[\p{Sc}%‰‱°]/u.test(lowered(text))
   }
-  if (!numeric(original) && !numeric(answer)) return true
+  if (!numeric(original) && !numeric(answer)) return keepsProseContext(original, answer, vocabulary)
   const said = numericContext(original, false, flexible), out = numericContext(answer, true, flexible)
-  if (![...said, ...out].some(part => part.kind === 'number')) return true
+  if (![...said, ...out].some(part => part.kind === 'number')) return keepsProseContext(original, answer, vocabulary)
   return said.length === out.length && said.every((part, i) => {
     const kept = out[i]
     return part.kind === kept.kind && part.value === kept.value && (part.ordinal === true) === (kept.ordinal === true) &&
@@ -739,6 +739,100 @@ export function negationCount(text: string): number {
  */
 const keepsNegations = (original: string, answer: string) => negationCount(answer) === negationCount(original)
 
+// Date words and likely names need a stricter comparison than the overall
+// word overlap. Keep this in sync with CleanupGuard.swift and the shared cases.
+const dates = new Set(('today tomorrow yesterday tonight monday tuesday wednesday thursday friday saturday sunday ' +
+  'january february march april may june july august september october november december ' +
+  'heute morgen uebermorgen gestern vorgestern montag dienstag mittwoch donnerstag freitag samstag sonntag ' +
+  'januar februar maerz april mai juni juli august september oktober november dezember ' +
+  'day week month year weekend morning afternoon evening night tag woche monat jahr wochenende vormittag nachmittag abend nacht').split(' '))
+const when = new Set(('before after by until since next last this vor nach bis seit ' +
+  'naechsten naechste naechster naechstes naechstem letzten letzte letzter letztes letztem diesen diese dieser dieses diesem').split(' '))
+const calendar = (list: string[]) => list.filter((w, i) => dates.has(w) || (when.has(w) && dates.has(list[i + 1])))
+const introductions = new Set('to from for in with dear hi hello tell notify email call an von fuer nach mit hallo herr herrn frau'.split(' '))
+const articles = new Set('a an the der die das den dem ein eine einen einem einer'.split(' '))
+const correction = (word: string) => word === 'no' || word === 'nein'
+const contractions = new Map([['cant', 'can'], ['cannot', 'can'], ['wont', 'will'], ['aint', 'is']])
+const proseFillers = new Set([...fillers].map(foldUmlauts))
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((word, i) => word === b[i])
+
+function proseWords(text: string): string[] {
+  const result: string[] = []
+  for (const word of strictWords(text)) {
+    if (proseFillers.has(word) || result.at(-1) === word) continue
+    // "don't" and "do not" must have the same neighbours.
+    if (negations.has(word) && (word.endsWith('nt') || word === 'cannot')) {
+      result.push(contractions.get(word) ?? word.slice(0, -2), 'not')
+    } else result.push(word)
+  }
+  return result
+}
+
+function keepsProseContext(original: string, answer: string, vocabulary: string[]): boolean {
+  const spoken = proseWords(original), out = proseWords(answer)
+  if (same(spoken, out)) return true
+  const retained = new Set(out)
+  const said: string[] = []
+  let correctedProse = false
+  // Only fold a correction when the old choice was dropped and its replacement
+  // kept. This distinguishes “Monday, no, Tuesday” from “we have no budget”.
+  for (let i = 0; i < spoken.length; i++) {
+    const term = spoken[i]
+    if (correction(term) && said.length >= 2 && spoken[i + 1] === said.at(-2) && spoken[i + 2] === said.at(-1)) {
+      i += 2
+      continue
+    }
+    if (correction(term) && said.length && !retained.has(said.at(-1)!)) {
+      const repeat = i + 2 < spoken.length && spoken[i + 1] === said.at(-2)
+      const next = spoken[i + (repeat ? 2 : 1)]
+      if (next && retained.has(next)) {
+        if (!dates.has(said.at(-1)!) || !dates.has(next)) correctedProse = true
+        said.pop()
+        if (repeat) i++
+        continue
+      }
+    }
+    said.push(term)
+  }
+  if (same(said, out)) return true
+  if (correctedProse || !same(calendar(said), calendar(out))) return false
+
+  // Keep the action and object around each negative, even if the answer
+  // still has the right number of negations. Preserve short-reply handling.
+  const scopes = (list: string[]) => list.flatMap((w, i) =>
+    negations.has(w) || (list.length >= 3 && correction(w))
+      ? [list.slice(Math.max(0, i - 2), i), list.slice(i, i + 4)] : [])
+  const before = scopes(said), after = scopes(out)
+  if (before.length !== after.length || before.some((scope, i) =>
+    scope.length !== after[i].length || scope.some((word, j) => !spellingFix(word, after[i][j])))) return false
+
+  const existing = new Set(said)
+  if (before.length && !same(said.filter(w => retained.has(w)), out.filter(w => existing.has(w)))) return false
+
+  // ASR may omit all capitals. Include recipients and destinations even in
+  // lower case. Keep their order, and allow explicit vocabulary spellings.
+  const capitals = (text: string) => new Set((text.match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter(w => /^\p{Lu}\p{Ll}/u.test(w)).flatMap(strictWords))
+  const titles = capitals(original), writtenTitles = capitals(answer)
+  const known = new Set(vocabulary.flatMap(strictWords))
+  const substitution = said.length === out.length && said.filter((w, i) => w !== out[i]).length === 1
+  const protectedWords = new Set(said.filter((w, i) => {
+    if (articles.has(w) || (i === 0 && ['can', 'could', 'would', 'please', 'bitte'].includes(w))) return false
+    const replaced = substitution && writtenTitles.has(out[i]) && !spellingFix(w, out[i])
+    return titles.has(w) || replaced || (introductions.has(said[i - 1]) && retained.has(said[i - 1])) || known.has(w)
+  }))
+  const expected = said.filter(w => protectedWords.has(w) && (retained.has(w) || known.has(w)))
+  if (!same(expected, out.filter(w => protectedWords.has(w)))) return false
+  // A vocabulary spelling must resemble the missing name. Merely having a
+  // second contact in the vocabulary cannot authorise changing the recipient.
+  const missing = said.filter(w => protectedWords.has(w) && !retained.has(w))
+  const replacements = out.filter(w => known.has(w) && !existing.has(w))
+  return missing.every((name, i) => {
+    const letters = Array.from(name)
+    return letters.some((c, j) => j > 0 && replacements[i]?.includes(letters[j - 1] + c))
+  })
+}
+
 /** The same letters but for one pair of neighbours in the other order. */
 function neighboursSwapped(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false
@@ -809,7 +903,7 @@ export function guard(original: string, answer: string, level: CleanupLevel, voc
   // Whatever the preset: no number that was not said (a number word only as the
   // number it is, a sign with its number), no negation lost or added.
   if (!keepsNumbers(original, answer) || !keepsNegations(original, answer) ||
-      !keepsNumericContext(original, answer, level !== 'punctuation')) return false
+      !keepsContext(original, answer, level !== 'punctuation', vocabulary)) return false
   // The words never see a "-" (they are letters and digits), so the signs are
   // held to the same places on their own.
   if (level === 'punctuation') return keepsSigns(original, answer) && sameWordsInOrder(strictWords(original), strictWords(answer), new Set(vocabulary.flatMap(strictWords)))
