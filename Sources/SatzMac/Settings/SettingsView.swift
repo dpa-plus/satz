@@ -993,13 +993,15 @@ private struct GeneralBlock: View {
                     Segmented(
                         options: History.limits.map { (value: $0, label: Self.limitName($0)) },
                         selection: Binding(get: { preferences.historyLimit }, set: { limit in
-                            if limit < history.entries.count { asking = limit } else { keep(limit) }
+                            if limit < history.entries.count || (limit == 0 && history.canClear) {
+                                asking = limit
+                            } else { keep(limit) }
                         })
                     )
                     .frame(width: 230)
                     Button(de("Leeren", en: "Clear")) { asking = -1 }
                         .buttonStyle(.outlineCompact)
-                        .disabled(history.entries.isEmpty)
+                        .disabled(!history.canClear)
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 52)
@@ -1027,6 +1029,10 @@ private struct GeneralBlock: View {
     private var question: String {
         let count = history.entries.count
         guard let asking, asking > 0 else {
+            if history.incomplete || history.storageFailure != nil {
+                return de("Gesamten Verlauf mit allen Sicherungskopien löschen?",
+                          en: "Delete the entire history and all recovery copies?")
+            }
             return de("Alle \(count) Diktate aus dem Verlauf löschen?", en: "Delete all \(count) dictations from the history?")
         }
         let gone = count - asking

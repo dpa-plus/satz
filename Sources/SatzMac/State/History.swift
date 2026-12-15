@@ -19,12 +19,14 @@ final class History {
         let date: Date
         /// The application it was dictated into, when known.
         let app: String?
-        /// false when it only reached the clipboard.
+        /// True when insertion was confirmed.
         let pasted: Bool
         /// The text before cleanup, when what was pasted differs from it.
         var original: String? = nil
         /// nil when cleanup was off; "ok", or why it did not work ("Zu langsam").
         var cleanup: String? = nil
+        /// Older records leave this unset. A shortcut alone cannot confirm insertion.
+        var pasteUnconfirmed: Bool? = nil
     }
 
     /// The menu shows this many: the newest in full, the rest as lines.
@@ -42,54 +44,120 @@ final class History {
 
     private(set) var entries: [Entry] = []
     enum StorageFailure: Equatable {
+        case reading
         case saving
         case deleting
     }
     /// The displayed entries remain usable even when their disk update fails.
     private(set) var storageFailure: StorageFailure?
 
+    /// A recovered file is a warning in History, not a failed save on every paste.
+    private(set) var incomplete = false
+    var canClear: Bool { !entries.isEmpty || incomplete || storageFailure != nil }
+
     var storageWarningTitle: String? {
         switch storageFailure {
+        case .reading: de("Verlauf nicht lesbar", en: "Cannot read history")
         case .saving: de("Verlauf nicht gespeichert", en: "History not saved")
         case .deleting: de("Verlauf nicht gelöscht", en: "History not cleared")
-        case nil: nil
+        case nil: incomplete ? de("Verlauf unvollständig", en: "History incomplete") : nil
         }
     }
 
     var storageWarningDetail: String? {
         switch storageFailure {
+        case .reading:
+            de("satz lässt die gespeicherten Diktate unverändert und versucht beim nächsten Speichern erneut, sie zu lesen.",
+               en: "Saved dictations are untouched. satz will try reading them again on the next save.")
         case .saving:
             de("Neue Texte und Änderungen bleiben nur bis zum Beenden in satz. Kopiere wichtige Texte vorher.",
                en: "New text and changes are kept in satz only until you quit. Copy important text first.")
         case .deleting:
             de("Gespeicherte Texte konnten hier nicht gelöscht werden. Sie können beim nächsten Start wieder erscheinen.",
                en: "Saved text could not be deleted here. It may appear again when satz next starts.")
-        case nil: nil
+        case nil:
+            incomplete
+                ? de("Einige Diktate waren nicht lesbar. Das Original bleibt auf diesem Mac. „Leeren“ löscht auch die Sicherung.",
+                     en: "Some dictations could not be read. The original stays on this Mac. Clear also deletes the recovery copy.")
+                : nil
         }
     }
     @ObservationIgnored private let file: URL?
+    @ObservationIgnored private var needsRead = false
+    @ObservationIgnored private var damagedOriginal: Data?
+    @ObservationIgnored private var forgotten: Set<UUID> = []
+
     /// How many are kept. Lowering it drops the oldest at once, from disk too.
     var limit: Int {
-        didSet { trim() }
+        didSet { save() }
     }
 
     init(entries: [Entry] = [], file: URL? = nil, limit: Int = keepAll) {
         self.file = file
         self.limit = limit
         self.entries = entries
-        if let file, entries.isEmpty, let data = try? Data(contentsOf: file),
-           let stored = try? JSONDecoder().decode([Entry].self, from: data) {
-            self.entries = Array(stored.prefix(max(limit, 0)))
+        if limit <= 0 { clear(); return }
+        guard let file, entries.isEmpty else { return }
+        do {
+            try load(file)
+        } catch {
+            // A read error can be transient. Never rename an empty list over
+            // an existing file just because the next write is allowed.
+            needsRead = true
+            storageFailure = .reading
         }
-        if limit <= 0 { clear() }
     }
 
-    func add(_ text: String, app: String?, pasted: Bool, at date: Date = .now, original: String? = nil, cleanup: String? = nil) {
+    /// The wrapper consumes one whole JSON element even when that entry is
+    /// invalid. Decoding [Entry] directly loses the whole list on one bad date.
+    private struct Row: Decodable {
+        let entry: Entry?
+        init(from decoder: Decoder) { entry = try? Entry(from: decoder) }
+    }
+
+    private static func recoveryCopies(for file: URL) throws -> [URL] {
+        let prefix = file.lastPathComponent + ".recovery-"
+        do {
+            return try FileManager.default.contentsOfDirectory(
+                at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            ).filter {
+                let name = $0.lastPathComponent
+                return name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private func load(_ file: URL) throws {
+        incomplete = try !Self.recoveryCopies(for: file).isEmpty
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return
+        }
+        let rows = try? JSONDecoder().decode([Row].self, from: data)
+        let valid = rows?.compactMap(\.entry) ?? []
+        if rows?.count != valid.count {
+            // No write on launch. Require a private, byte-for-byte recovery
+            // copy before the first edit replaces even a wholly malformed file.
+            damagedOriginal = data
+            incomplete = true
+        }
+        // On a successful retry, newer in-memory dictations stay at the top.
+        entries.append(contentsOf: valid)
+        trim()
+    }
+
+    func add(_ text: String, app: String?, pasted: Bool, at date: Date = .now, original: String? = nil,
+             cleanup: String? = nil, pasteUnconfirmed: Bool = false) {
         // Off means nothing is written, not written and then forgotten.
         guard !text.isEmpty, limit > 0 else { return }
         entries.insert(Entry(text: text, date: date, app: app, pasted: pasted,
-                             original: original == text ? nil : original, cleanup: cleanup), at: 0)
-        trim()
+                             original: original == text ? nil : original, cleanup: cleanup,
+                             pasteUnconfirmed: pasteUnconfirmed ? true : nil), at: 0)
+        save()
     }
 
     /// How long the dictations are, newest first: what was said, before any
@@ -101,58 +169,103 @@ final class History {
 
     func remove(_ entry: Entry) {
         entries.removeAll { $0.id == entry.id }
+        if incomplete { forgotten.insert(entry.id) }
         save()
     }
 
     func clear() {
         entries.removeAll()
+        damagedOriginal = nil
+        needsRead = false
+        forgotten.removeAll()
         guard let file else { storageFailure = nil; return }
         do {
-            let manager = FileManager.default
-            var directory: ObjCBool = false
-            if manager.fileExists(atPath: file.path, isDirectory: &directory), directory.boolValue {
-                // A history file is never a directory. Do not recursively
-                // delete something else that appeared at the same path.
-                throw CocoaError(.fileWriteNoPermission)
-            }
-            try manager.removeItem(at: file)
-            storageFailure = nil
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            try deleteFiles(file)
             storageFailure = nil
         } catch {
             storageFailure = .deleting
         }
     }
 
+    private func deleteFiles(_ file: URL) throws {
+        // Discover copies even on a launch with History off. unlink never
+        // descends into a directory found in place of a regular file.
+        var failed = false
+        for url in try Self.recoveryCopies(for: file) + [file] {
+            if unlink(url.path) != 0 && errno != ENOENT { failed = true }
+        }
+        guard !failed else { throw CocoaError(.fileWriteUnknown) }
+        incomplete = false
+    }
+
     private func trim() {
-        guard limit > 0 else { return clear() }
-        if entries.count > limit { entries.removeLast(entries.count - limit) }
-        save()
+        guard entries.count > limit else { return }
+        if incomplete { forgotten.formUnion(entries.dropFirst(limit).map(\.id)) }
+        entries.removeLast(entries.count - limit)
+    }
+
+    /// Removing a row or trimming the history must forget it in recovery
+    /// copies too. Preserve malformed rows that never appeared in the list.
+    private func forgetRemovedRows(_ file: URL) throws {
+        guard !forgotten.isEmpty else { return }
+        let backups = try Self.recoveryCopies(for: file)
+        incomplete = !backups.isEmpty
+        for backup in backups {
+            let data = try Data(contentsOf: backup)
+            guard let rows = try? JSONSerialization.jsonObject(with: data) as? [Any] else { continue }
+            let kept = rows.filter { row in
+                guard let value = (row as? [String: Any])?["id"] as? String,
+                      let id = UUID(uuidString: value) else { return true }
+                return !forgotten.contains(id)
+            }
+            if kept.count != rows.count {
+                try Self.write(JSONSerialization.data(withJSONObject: kept), to: backup)
+            }
+        }
+        forgotten.removeAll()
     }
 
     private func save() {
+        guard limit > 0 else { return clear() }
+        trim()
         guard let file else { storageFailure = nil; return }
-        let manager = FileManager.default
-        // Written beside it at 0600, so the text is never on disk with looser
-        // permissions, then moved over the old file in one step: written in
-        // place, an interrupted save left an empty history.
-        let temporary = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString).new")
-        defer { try? manager.removeItem(at: temporary) }
         do {
-            let data = try JSONEncoder().encode(entries)
-            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                        attributes: [.posixPermissions: 0o700])
-            guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
+            if storageFailure == .deleting {
+                try deleteFiles(file)
+                storageFailure = nil
             }
-            guard rename(temporary.path, file.path) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            if needsRead {
+                try load(file)
+                needsRead = false
             }
+            if let original = damagedOriginal {
+                let backup = file.appendingPathExtension("recovery-\(UUID().uuidString)")
+                try Self.write(original, to: backup)
+                damagedOriginal = nil
+            }
+            try forgetRemovedRows(file)
+            try Self.write(JSONEncoder().encode(entries), to: file)
             storageFailure = nil
         } catch {
             // A failed history update must never turn a completed paste into
             // Retry. Keep the entries usable and report disk state separately.
-            storageFailure = .saving
+            if storageFailure != .deleting { storageFailure = .saving }
+        }
+    }
+
+    private static func write(_ data: Data, to file: URL) throws {
+        let manager = FileManager.default
+        // Written beside it at 0600, so the text is never on disk with looser
+        // permissions, then moved over the old file in one step.
+        let temporary = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString).new")
+        defer { try? manager.removeItem(at: temporary) }
+        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard rename(temporary.path, file.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 }
