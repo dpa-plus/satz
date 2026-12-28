@@ -197,7 +197,8 @@ test('F07: through the helper, an abandoned transcription still in the queue nev
 })
 
 test('F07: main.ts hands the signal to both the local and the cloud transcriber', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8')
+  // Windows checks the source out with \r\n.
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8').replace(/\r\n/g, '\n')
   assert.match(main, /transcribe: \(samples, signal, heard, progress\) =>/)
   assert.match(main, /local\.transcribe\([^\n]*, signal\)/)
   assert.match(main, /: transcribeInCloud\(samples, signal, /)
