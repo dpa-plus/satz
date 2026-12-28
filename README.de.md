@@ -99,7 +99,7 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 | Zerstückeltes Audio verstümmelt Wörter | Die Cloud-Transkription bekommt die ganze Aufnahme. Nur was länger ist, als ein Anbieter auf einmal nimmt (7 bis 20 Minuten), geht in Teilen hin, geschnitten in den Pausen zwischen Sätzen; die Grenzen lokaler Modelle stehen weiter unten |
 | Es dreht sich endlos | Jede Anfrage hat ein Zeitlimit; ein Fehler bleibt mit *Nochmal* auf der Karte, und das sendet nur, was noch fehlt |
 | Eine abgebrochene Verbindung, ein Absturz oder eine Ablehnung verliert deine Sprache | Die Aufnahme wird beim Sprechen auf die Festplatte geschrieben und bleibt dort, bis ihr Text da ist. Was noch keinen Text hat, wartet im Menü und im Verlauf unter *Noch nicht transkribiert* |
-| Das Textfeld reagiert langsam | Auf dem Mac heißt *Einfügen prüfen*, dass die App das Einfügen nicht bestätigt hat. Prüfe zuerst das Feld. Fehlt der Text, klick auf *Kopieren* und füge ihn einmal ein. |
+| Das Textfeld reagiert langsam | Auf dem Mac heißt *Einfügen prüfen*, dass keine App den Text innerhalb von 2,5 Sekunden übernommen hat. Er kann noch kommen, prüfe also zuerst das Feld. Fehlt der Text, klick auf *Kopieren* und füge ihn einmal ein. |
 | Du hast das Textfeld gewechselt | Wenn das System das Ziel meldet, prüft satz es vor dem Einfügen erneut. Lässt sich das ursprüngliche Ziel nicht wieder auswählen, bleibt der Text in der Zwischenablage. |
 | Du hattest schon etwas kopiert | Nach dem Einfügen kommt der vorherige Inhalt zurück, sofern du inzwischen nichts anderes kopiert hast und *Text in der Zwischenablage behalten* ausgeschaltet ist. |
 

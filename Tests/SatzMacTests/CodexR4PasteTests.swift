@@ -146,49 +146,50 @@ extension ClipboardTests {
             #expect(board.string(forType: .string) == "user's own copy")
         }
 
-        @Test func aCaretMovingWithoutTheExpectedEditIsNotConfirmation() async {
-            // The caret moved only five characters, not the length of the transcript.
+        @Test func aTerminalThatShowsTheTextItsOwnWayIsPasted() async {
+            // It changed, only not by the transcript's length: a terminal
+            // wraps and draws a prompt around what it takes.
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let selected = Paster.FieldText(characters: 11, selection: NSRange(location: 0, length: 5), value: nil)
             let replaced = Paster.FieldText(characters: 11, selection: NSRange(location: 5, length: 0), value: nil)
             let place = StandInField(.readOnly, shown: selected, afterKeys: replaced)
-            #expect(await deliver(into: place, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, board: board) == .pasted)
         }
 
-        @Test func aFieldThatShowsNothingIsUnconfirmed() async {
+        @Test func aFieldThatShowsNothingIsTakenAtItsWord() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: nil)
-            #expect(await deliver(into: place, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, board: board) == .pasted)
             #expect(place.keys == 1)
         }
 
-        @Test func aFieldThatStopsAnsweringIsUnconfirmed() async {
+        @Test func aFieldThatStopsAnsweringIsTakenAtItsWord() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.readOnly, shown: before)
             place.silentAfterKeys = true
-            #expect(await deliver(into: place, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, board: board) == .pasted)
         }
 
-        // MARK: Editable or silent fields with no verifiable edit
+        // MARK: Editable or silent fields with no verifiable edit: no doubt cast on them
 
-        @Test func aHiddenHelperIsPolledWithoutClaimingSuccess() async {
+        @Test func aHiddenHelperThatLooksUnchangedIsPasted() async {
             // Terminals and editors in web views type into a hidden helper field
             // that is emptied after every input: it looks unchanged after a paste
-            // that worked. Never send another paste to find out.
+            // that worked. 0.5.0 said "Check paste" about every one of them.
             let board = board(); defer { board.releaseGlobally() }
             let helper = Paster.FieldText(characters: 0, selection: NSRange(location: 0, length: 0), value: "")
             let place = StandInField(.editable, shown: helper)
-            #expect(await deliver(into: place, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, board: board) == .pasted)
             #expect(place.keys == 1)
             #expect(place.reads >= 2)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "user's own copy")
         }
 
-        @Test func anUnknownFieldIsUnconfirmed() async {
+        @Test func anUnknownFieldIsPasted() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.unknown, shown: before)
-            #expect(await deliver(into: place, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, board: board) == .pasted)
             #expect(place.keys == 1)
             #expect(place.reads >= 2)
         }
@@ -196,10 +197,40 @@ extension ClipboardTests {
         @Test func withoutACapturedFieldNothingIsAsked() async {
             let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let place = StandInField(.disabled, shown: before)
-            #expect(await deliver(into: place, field: nil, board: board) == .unconfirmed)
+            #expect(await deliver(into: place, field: nil, board: board) == .pasted)
             #expect(place.keys == 1)
             #expect(place.asked == 0)
             #expect(place.reads == 0)
+        }
+
+        /// T3 Code, ChatGPT and other Electron apps: no field to look at. The
+        /// next dictation cannot start before this returns, so with the
+        /// shipped times it has to be quick.
+        @Test func anAppThatShowsNoFieldDoesNotHoldUpTheNextDictation() async {
+            for (place, field) in [(StandInField(.unknown), nil), (StandInField(.editable, shown: before), F.field)] {
+                let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
+                let ours = Paster.put("[SATZ AUDIT ALPHA]", on: board)
+                let started = ContinuousClock.now
+                let outcome = await Paster.paste(ours, on: board, into: field, in: place, keepsOnClipboard: false) {
+                    place.press()
+                    _ = board.string(forType: .string)
+                }
+                #expect(outcome == .pasted)
+                #expect(ContinuousClock.now - started < .seconds(1.5))
+            }
+        }
+
+        /// The one thing that does say the text went nowhere.
+        @Test func aTextNobodyTakesIsNotCalledPasted() async {
+            for keeps in [false, true] {
+                let board = board(); defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
+                let ours = Paster.put("[SATZ AUDIT ALPHA]", on: board)
+                let place = StandInField(.unknown)
+                let outcome = await Paster.paste(ours, on: board, into: nil, in: place, keepsOnClipboard: keeps,
+                                                 settle: 0.18, keys: place.press)
+                #expect(outcome == .unconfirmed)
+                #expect(place.keys == 1)
+            }
         }
 
         // MARK: Keeping the transcript on the clipboard by choice

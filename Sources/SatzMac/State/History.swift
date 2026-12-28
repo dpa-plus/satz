@@ -19,13 +19,14 @@ final class History {
         let date: Date
         /// The application it was dictated into, when known.
         let app: String?
-        /// True when insertion was confirmed.
+        /// False when it only reached the clipboard, or nobody took it from there.
         let pasted: Bool
         /// The text before cleanup, when what was pasted differs from it.
         var original: String? = nil
         /// nil when cleanup was off; "ok", or why it did not work ("Zu langsam").
         var cleanup: String? = nil
-        /// Older records leave this unset. A shortcut alone cannot confirm insertion.
+        /// Set when nobody took the text from the clipboard. 0.5.0 also set it
+        /// for every app that shows no text field, where the text had gone in.
         var pasteUnconfirmed: Bool? = nil
     }
 

@@ -85,7 +85,7 @@ extension ClipboardTests {
             #expect(board.string(forType: .string) == "Before")
         }
 
-        @Test func clipboardManagerReadDoesNotCountAndUserCopyWins() async {
+        @Test func aUserCopyRightAfterTheTextWasTakenStays() async {
             let board = privateBoard()
             defer { Paster.restorePendingNow(on: board); board.releaseGlobally() }
             let editor = ReceivingEditor()
@@ -95,7 +95,7 @@ extension ClipboardTests {
                 board.clearContents()
                 board.setString("New user copy", forType: .string)
             }
-            #expect(result == .unconfirmed)
+            #expect(result == .pasted)
             Paster.restorePendingNow(on: board)
             #expect(board.string(forType: .string) == "New user copy")
         }

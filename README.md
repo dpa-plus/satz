@@ -99,7 +99,7 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 | Chopped-up audio mangles words | Cloud transcription gets the whole recording. Only past what a provider takes at once (7 to 20 minutes) is it sent in parts, cut at pauses between sentences; the limits of local models are described further down |
 | It spins forever | Every request has a timeout; an error stays on the card with *Retry*, which only sends what is still missing |
 | A dropped connection, a crash or a refusal loses your speech | The recording is written to disk while you talk and stays there until its text is out. Anything without a text waits under *Not transcribed yet* in the menu and the history |
-| A field is slow to paste | On Mac, *Check paste* means the editor did not confirm insertion. Check the field first. If the words are missing, click *Copy* on the card, then paste once. |
+| A field is slow to paste | On Mac, *Check paste* means no app took the text within 2.5 seconds. It may still arrive, so check the field first. If the words are missing, click *Copy* on the card, then paste once. |
 | You changed fields | Where the system exposes the destination, satz checks it again before pasting. If the original target cannot be restored, the words stay on the clipboard. |
 | You already copied something | After pasting, satz restores the earlier clipboard if you have not copied something else and *Keep text on the clipboard* is off. |
 

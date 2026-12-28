@@ -227,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             let outcome = await Paster.deliver(text, into: target, window: place.window, field: place.field,
                                                                keepsOnClipboard: preferences.keepsOnClipboard)
                             if outcome == .unconfirmed { session.showUnconfirmed(text) }
-                            Log.note("insert from the menu: \(outcome == .pasted ? "confirmed" : "not confirmed")")
+                            Log.note("insert from the menu: \(outcome == .pasted ? "sent ⌘V" : "not pasted")")
                         }
                     },
                     quit: { NSApp.terminate(nil) }

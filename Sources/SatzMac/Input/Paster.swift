@@ -17,9 +17,13 @@ import SatzKit
 enum Paster {
 
     enum Outcome: Equatable {
+        /// ⌘V went out, the text was taken from the clipboard, and nothing
+        /// says it did not go in. Most apps built on Electron (T3 Code,
+        /// ChatGPT, Claude) show no text field to look at, so not being able
+        /// to see it there is no reason to doubt it.
         case pasted
-        /// A single paste was sent, but the destination could not confirm
-        /// insertion. Never resend automatically: it might already be there.
+        /// ⌘V went out and nobody took the text from the clipboard. Never
+        /// resend automatically: a busy app may still get to it.
         case unconfirmed
         /// On the clipboard but not inserted, with a reason to show the user.
         case clipboardOnly(String)
@@ -181,8 +185,18 @@ enum Paster {
             && after.selection == NSRange(location: selection.location + length, length: 0)
     }
 
+    /// ⌘V into the field the keyboard is back in, then the clipboard handed
+    /// back or kept.
+    ///
+    /// Waits up to `settle` seconds for the text to be taken from the
+    /// clipboard, and then `grace` for the field to show it. Longer only for
+    /// a field that says it is read-only: there an unchanged text means it was
+    /// refused. Everywhere else an unchanged or unreadable field means
+    /// nothing. 28.12.: 0.5.0 waited the whole 2.5 s after every dictation
+    /// into T3 Code and ChatGPT, kept the next one from starting, and then
+    /// said "Check paste" about text that had been there all along.
     static func paste(_ ours: Int, on pasteboard: NSPasteboard, into field: AXUIElement?, in keyboard: some KeyboardPlace,
-                      keepsOnClipboard: Bool, settle: TimeInterval = 2.5, shouldPaste: () -> Bool = { true },
+                      keepsOnClipboard: Bool, settle: TimeInterval = 2.5, grace: TimeInterval = 0.25, shouldPaste: () -> Bool = { true },
                       stillFocused: () -> Bool = { true }, keys: () -> Void) async -> Outcome {
         let editability = field.map { keyboard.editability(of: $0) } ?? .unknown
         guard shouldPaste() else { return cancel(ours, on: pasteboard) }
@@ -200,9 +214,11 @@ enum Paster {
         let receipt = loan.receipt
         keys()
         // The destination may be busy for seconds. Yield to AppKit while
-        // waiting so the pasteboard can service the request. A reader alone
-        // (e.g. a clipboard manager) does not prove that the field changed.
-        let deadline = ContinuousClock.now + .seconds(settle)
+        // waiting so the pasteboard can service the request. The first reader
+        // may be a clipboard manager (Spotlight is one): `grace` lets the app
+        // itself get to it too.
+        let sent = ContinuousClock.now
+        let deadline = sent + .seconds(settle)
         var verified = false
         var last: FieldText?
         var delay = 15
@@ -217,7 +233,10 @@ enum Paster {
                     break
                 }
             }
-            if Task.isCancelled || pasteboard.changeCount != ours || ContinuousClock.now >= deadline { break }
+            let now = ContinuousClock.now
+            if Task.isCancelled || pasteboard.changeCount != ours || now >= deadline { break }
+            let mayBeRefused = editability == .readOnly && before != nil && last == before
+            if receipt.read, !mayBeRefused, now >= sent + .seconds(grace) { break }
             try? await Task.sleep(for: .milliseconds(delay))
             delay = min(delay * 2, 120)
         } while true
@@ -225,12 +244,17 @@ enum Paster {
         if !verified, editability == .readOnly, let before, last == before, pasteboard.changeCount == ours {
             return abandon(ours, .clipboardOnly(de("Text nicht angenommen.", en: "The field did not take the text.")), on: pasteboard)
         }
+        // Before `materialize`, which reads the clipboard itself.
+        let taken = receipt.read
         if keepsOnClipboard {
             materialize(ours, on: pasteboard)
         } else {
-            handBackSoon(ours, on: pasteboard, waitForRead: !verified)
+            // Not seen in the field: a busy app may read it after a clipboard
+            // manager did, so the old clipboard comes back a little later.
+            handBackSoon(ours, on: pasteboard, after: taken && !verified ? .seconds(2.5) : .seconds(1), waitForRead: !taken)
         }
-        return verified ? .pasted : .unconfirmed
+        Log.note("paste: \(verified ? "seen in the field" : taken ? "taken from the clipboard, not seen in the field" : "nobody took it from the clipboard")")
+        return taken ? .pasted : .unconfirmed
     }
 
     /// Promising the string lets us observe the first actual clipboard read.

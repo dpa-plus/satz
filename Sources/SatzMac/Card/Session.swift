@@ -39,8 +39,8 @@ final class Session {
         case saved
         /// Pasting was not possible, so the text waits on the clipboard.
         case clipboard
-        /// Only a shortcut was observed. Offer Copy without guessing about
-        /// a second paste, even if the user has turned history off.
+        /// ⌘V went out and nobody took the text. Offer Copy without guessing
+        /// about a second paste, even if the user has turned history off.
         case unconfirmed
         /// The original was pasted because cleanup did not work; the reason
         /// is in the history and the log.
@@ -872,7 +872,7 @@ final class Session {
         let startNext = startWhenDone
         recordings?.forget()
         close()
-        Log.note("paste: \(outcome == .pasted ? "confirmed" : outcome == .unconfirmed ? "unconfirmed" : "clipboard only") into \(origin?.localizedName ?? "?"), front was \(front), \(output.count) characters")
+        Log.note("paste: \(outcome == .pasted ? "sent ⌘V" : outcome == .unconfirmed ? "unconfirmed" : "clipboard only") into \(origin?.localizedName ?? "?"), front was \(front), \(output.count) characters")
         history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned, pasteUnconfirmed: outcome == .unconfirmed)
         if outcome == .unconfirmed {
             showUnconfirmed(output)
