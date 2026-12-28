@@ -96,7 +96,25 @@ export interface TranscriberSettings {
    *  and then takes ten or more; the second request is usually back long
    *  before. The first answer wins. */
   backupAfter?: number | null
+  /** Asks once more, a second later, after a fault of the provider's own (5xx); on unless false. */
+  asksAgain?: boolean
+  /** Requests sharing the upload line, the pieces of a long recording: each then takes that much longer to get through. 1 unless given. */
+  sharing?: number
 }
+
+/**
+ * Seconds of audio in one request; a longer recording goes out in pieces cut
+ * at pauses (core/longRecording.ts). Ten minutes are 19 MB as a WAV and 26 MB
+ * as OpenRouter's JSON, well under the 50 MB it takes and the 25 MB OpenAI and
+ * Groq take. Google's whole request may be 20 MB, audio in base64: 7.8
+ * minutes. Azure itself takes hours; twenty minutes are what an upload can
+ * carry in its time on an ordinary line. The same as the Mac's.
+ */
+export const longestRequest = (provider: Provider) => (provider === 'google' ? 420 : provider === 'microsoft' ? 1200 : 600)
+
+/** What a text depends on besides the audio: after a change of these, a piece of a long recording is asked for again. */
+export const settingsIdentity = (s: TranscriberSettings) =>
+  JSON.stringify([s.provider, resolved(s).baseURL, resolved(s).model, s.microsoftRegion, s.microsoftEndpoint, s.removesFillers, s.language, s.vocabulary])
 
 /**
  * tooLarge: the provider's upload limit (25 MB, about 13 minutes at OpenAI and
@@ -104,8 +122,10 @@ export interface TranscriberSettings {
  * (OpenRouter 402, OpenAI 429 insufficient_quota), not a busy provider.
  * redirected: the address answered with a redirect that is not followed: to
  * another origin, or too many (core/redirect.ts).
+ * partMissing: one piece of a long recording came back empty, twice, with
+ * speech in it; the other pieces are kept, so Retry asks for this one only.
  */
-export type FailureKind = 'noKey' | 'unauthorized' | 'keyOrRegion' | 'rateLimited' | 'offline' | 'timedOut' | 'server' | 'unreadableResponse' | 'tooLarge' | 'noCredit' | 'redirected'
+export type FailureKind = 'noKey' | 'unauthorized' | 'keyOrRegion' | 'rateLimited' | 'offline' | 'timedOut' | 'server' | 'unreadableResponse' | 'tooLarge' | 'noCredit' | 'redirected' | 'partMissing'
 
 export class TranscriptionFailure extends Error {
   constructor(readonly kind: FailureKind, readonly status?: number, readonly detail?: string) {
@@ -128,6 +148,7 @@ export class TranscriptionFailure extends Error {
       case 'tooLarge': return de('Zu lang für den Anbieter', 'Too long for the provider')
       case 'noCredit': return de('Kein Guthaben beim Anbieter', 'No credit left')
       case 'redirected': return de('Adresse leitet um', 'Address redirects')
+      case 'partMissing': return de('Ein Teil fehlt', 'Part is missing')
     }
   }
 }
@@ -291,8 +312,8 @@ interface PreparedRequest {
  * 0.7 Mbit/s failed a dictation that was only slow. 180 s is 0.4 Mbit/s. The
  * Mac app allows the same (Transcriber.Settings.timeout(for:)).
  */
-export function requestTimeout(base: number | undefined, wavLength: number): number {
-  return ((base ?? 30) + Math.max(0, wavLength - 44) / 32_000 / 2) * 1000
+export function requestTimeout(base: number | undefined, wavLength: number, sharing = 1): number {
+  return ((base ?? 30) + (Math.max(0, wavLength - 44) / 32_000 / 2) * sharing) * 1000
 }
 
 export function makeRequest(settings: TranscriberSettings, wav: Uint8Array, apiKey: string): PreparedRequest {
@@ -300,7 +321,7 @@ export function makeRequest(settings: TranscriberSettings, wav: Uint8Array, apiK
   // (its error holds the whole header value) can reach a log.
   if (!keyIsUsable(apiKey)) throw new TranscriptionFailure('unauthorized', undefined, 'the key holds a character a header cannot carry')
   const { baseURL, model, json } = resolved(settings)
-  const timeout = requestTimeout(settings.timeout, wav.length)
+  const timeout = requestTimeout(settings.timeout, wav.length, settings.sharing)
   if (settings.provider === 'microsoft') {
     const host = microsoftHost(settings.microsoftRegion, settings.microsoftEndpoint)
     if (!host) throw new TranscriptionFailure('server', undefined, 'no usable region or address')
@@ -455,16 +476,31 @@ export async function transcribe(settings: TranscriberSettings, wav: Uint8Array,
   if (typeof signal === 'function') { sleep = signal; signal = undefined }
   if (!apiKey) throw new TranscriptionFailure('noKey')
   if (signal?.aborted) throw abortError()
+  try {
+    return await ask(settings, wav, apiKey, fetcher, sleep, signal)
+  } catch (error) {
+    // A provider that stumbled usually answers the next time: asked once more
+    // by itself before the user has to press Retry.
+    const stumbled = error instanceof TranscriptionFailure && error.kind === 'server' && error.status !== undefined && error.status >= 500 && error.status < 600
+    if (!stumbled || settings.asksAgain === false) throw error
+    await sleep(1000, signal)
+    if (signal?.aborted) throw abortError()
+    return ask(settings, wav, apiKey, fetcher, sleep, signal)
+  }
+}
+
+/** One request, or two of them racing where a provider is known to dawdle. */
+async function ask(settings: TranscriberSettings, wav: Uint8Array, apiKey: string, fetcher: Fetch, sleep: Sleep, signal?: AbortSignal): Promise<string> {
   const base = settings.backupAfter === undefined ? 2.5 : settings.backupAfter
   // OpenRouter only, where the slow answers were measured; counted from the
   // start of the upload, so a second more for every ten seconds of audio.
   if (base === null || settings.provider !== 'openrouter') return attempt(settings, wav, apiKey, fetcher, sleep, signal)
   // Plus the time the upload takes at 1 Mbit/s: on a slow line the second
   // copy started while the first was still sending, and both ran out of time.
-  const delay = base + (Math.max(0, wav.length - 44) * 8) / 1_000_000
+  const delay = base + ((Math.max(0, wav.length - 44) * 8) / 1_000_000) * (settings.sharing ?? 1)
 
   const controllers: AbortController[] = []
-  const ask = () => { const c = new AbortController(); controllers.push(c); return attempt(settings, wav, apiKey, fetcher, sleep, c.signal) }
+  const request = () => { const c = new AbortController(); controllers.push(c); return attempt(settings, wav, apiKey, fetcher, sleep, c.signal) }
   return new Promise<string>((resolve, reject) => {
     let running = 1
     let backedUp = false
@@ -480,7 +516,7 @@ export async function transcribe(settings: TranscriberSettings, wav: Uint8Array,
     }
     // Both requests and the timer for the second go with it.
     const discard = () => finish(() => reject(abortError()))
-    const follow = (request: Promise<string>) => request.then(
+    const follow = (answer: Promise<string>) => answer.then(
       text => finish(() => resolve(text)),
       error => {
         running--
@@ -490,8 +526,8 @@ export async function transcribe(settings: TranscriberSettings, wav: Uint8Array,
         if (!backedUp || running === 0) finish(() => reject(firstFailure))
       },
     )
-    follow(ask())
-    const timer = setTimeout(() => { backedUp = true; running++; follow(ask()) }, delay * 1000)
+    follow(request())
+    const timer = setTimeout(() => { backedUp = true; running++; follow(request()) }, delay * 1000)
     signal?.addEventListener('abort', discard, { once: true })
   })
 }

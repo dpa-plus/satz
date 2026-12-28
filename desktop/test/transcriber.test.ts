@@ -47,7 +47,7 @@ test('a 429 is retried, then the text comes back trimmed', async () => {
 
 test('failures are named', async () => {
   const kind = async (r: Response) => {
-    try { await transcribe({ ...openrouter, attempts: 1 }, wav, 'k', async () => r, async () => {}) } catch (e) { return (e as TranscriptionFailure).kind }
+    try { await transcribe({ ...openrouter, attempts: 1, asksAgain: false }, wav, 'k', async () => r, async () => {}) } catch (e) { return (e as TranscriptionFailure).kind }
   }
   assert.equal(await kind(response(401, '')), 'unauthorized')
   assert.equal(await kind(response(429, '')), 'rateLimited')

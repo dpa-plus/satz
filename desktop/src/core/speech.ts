@@ -60,6 +60,11 @@ export function hasSpeech(samples: Float32Array, rate = 16_000, threshold?: numb
   return levels.filter(level => level > limit).length >= neededFrames
 }
 
+/** How long a piece is above that level, in seconds. */
+export function speechSeconds(samples: Float32Array, rate: number, threshold: number): number {
+  return frameLevels(samples, rate).filter(level => level > threshold).length * frameSeconds
+}
+
 /**
  * The frame levels the steady check reads, after a gentle high-pass at
  * 100 Hz: rumble and slow wandering below it lifted a fan's frames enough to

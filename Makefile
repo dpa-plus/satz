@@ -27,7 +27,7 @@ SHERPA_READY := $(SHERPA)/ready-$(SHERPA_VERSION)
 # Only these two: the C API and the ONNX Runtime it runs on.
 SHERPA_DYLIBS := $(SHERPA)/lib/libsherpa-onnx-c-api.dylib $(SHERPA)/lib/libonnxruntime.dylib
 
-.PHONY: app bundle share zip dmg release release-check run test hero showcase icon clean sherpa
+.PHONY: app bundle share zip dmg release release-check run test test-release hero showcase icon clean sherpa
 
 app: $(SHERPA_READY)
 	swift build -c release --scratch-path "$(SCRATCH)"
@@ -118,6 +118,11 @@ run: app
 
 test: $(SHERPA_READY)
 	swift test --scratch-path "$(SCRATCH)"
+
+# The core's tests in the optimised build satz ships as: the compiler once
+# dropped most of a long recording's text there and not in a debug build.
+test-release: $(SHERPA_READY)
+	swift test -c release -Xswiftc -enable-testing --filter SatzKitTests --scratch-path "$(SCRATCH)-test-release"
 
 sherpa: $(SHERPA_READY)
 

@@ -99,6 +99,11 @@ public enum SpeechGate {
         levels(piece, sampleRate: sampleRate).filter { $0 > threshold }.count >= framesNeeded
     }
 
+    /// How long a piece is above that level, in seconds.
+    static func seconds(_ piece: ArraySlice<Float>, above threshold: Float, sampleRate: Double = 16_000) -> Double {
+        Double(levels(piece, sampleRate: sampleRate).filter { $0 > threshold }.count) * 0.03
+    }
+
     /// Where the last 30 ms above the speech level end; nil when nothing is
     /// that loud. Parakeet V3 wrote nothing at all for clear speech cut off
     /// mid-word and followed by quiet (a tenth of a second was enough), and

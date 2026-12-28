@@ -34,14 +34,21 @@ public enum WAVEncoder {
 
         data.append(ascii: "data")
         data.append(littleEndian: UInt32(dataSize))
-        for sample in samples {
+        data.append(pcm16(samples[...]))
+        return data
+    }
+
+    /// The samples alone, as they go into a WAV's data chunk.
+    static func pcm16(_ samples: ArraySlice<Float>) -> Data {
+        // As one array: two bytes at a time, half an hour took seconds.
+        let values = samples.map { sample -> Int16 in
             let clamped = max(-1, min(1, sample))
             // Scaled by 32767 so that 1 maps to Int16.max and -1 to -32767, not
             // Int16.min: both peaks sit the same distance from zero, and the
             // clamp above keeps the result in range.
-            data.append(littleEndian: Int16(clamped * 32767))
+            return Int16(clamped * 32767).littleEndian
         }
-        return data
+        return values.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 }
 

@@ -720,7 +720,8 @@ struct SessionTests {
     }
 
     @Test func aFailureThatMayPassStillOffersRetry() async {
-        let d = Dictation(clips: [clip("t2", seconds: 2)], script: [(0, 500, #"{"error":{"message":"boom"}}"#)])
+        let d = Dictation(clips: [clip("t2", seconds: 2)], // Twice: after the first, satz asks once more by itself.
+                          script: [(0, 500, #"{"error":{"message":"boom"}}"#), (0, 500, #"{"error":{"message":"boom"}}"#)])
         await d.dictate()
         #expect(await eventually(8) { d.isFailed })
         #expect(d.failureCanRetry == true)

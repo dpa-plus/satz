@@ -46,6 +46,9 @@ public struct Transcriber: Sendable {
         /// answers 429 "retry after 2 seconds" now and then, even when idle,
         /// and the next try goes through.
         public var attempts = 3
+        /// Asks once more, a second later, after a fault of the provider's
+        /// own (5xx).
+        public var asksAgain = true
         /// How long to wait before asking a second time, with the same audio.
         /// MAI-Transcribe usually answers in one or two seconds but now and
         /// then takes ten or more for the same kind of audio (13 of 77 real
@@ -54,6 +57,17 @@ public struct Transcriber: Sendable {
         /// OpenRouter only, where this was measured; plus the time the upload
         /// itself takes, see `backupDelay(after:for:)`.
         public var backupAfter: TimeInterval? = 2.5
+        /// Seconds of audio in one request; a longer recording goes out in
+        /// pieces cut at pauses (`LongRecording`). Ten minutes are 19 MB as a
+        /// WAV and 26 MB as OpenRouter's JSON, well under the 50 MB it takes
+        /// and the 25 MB OpenAI and Groq take.
+        public var longest: TimeInterval = 600
+        /// No piece is halved into less than this, whatever the provider says.
+        public var shortest: TimeInterval = 60
+        /// Requests sharing the upload line, the pieces of a long recording:
+        /// each then takes that much longer to get through. On 1 Mbit/s two
+        /// ten-minute pieces need seven minutes, and one alone may take 330 s.
+        var sharing = 1.0
 
         public init() {}
 
@@ -83,6 +97,14 @@ public struct Transcriber: Sendable {
             case .google: .gemini
             default: .multipart
             }
+            longest = switch provider {
+            // Its whole request may be 20 MB, audio in base64: 7.8 minutes.
+            case .google: 420
+            // Azure itself takes hours; this is what an upload can carry in
+            // its time on an ordinary line.
+            case .microsoft: 1_200
+            default: 600
+            }
         }
 
         /// Never OpenAI's address: a custom key and the recording went there
@@ -97,7 +119,7 @@ public struct Transcriber: Sendable {
         /// 0.7 Mbit/s cannot carry them in; half gives 180 s, enough down to
         /// about 0.5 Mbit/s with the answer still to come.
         func timeout(for wav: Data) -> TimeInterval {
-            timeout + Double(max(0, wav.count - 44)) / 32_000 / 2
+            timeout + Double(max(0, wav.count - 44)) / 32_000 / 2 * sharing
         }
     }
 
@@ -118,13 +140,16 @@ public struct Transcriber: Sendable {
         /// until it is changed.
         case redirected
         case unreadableResponse
-        /// The provider's upload limit (OpenAI and Groq take 25 MB, about 13
-        /// minutes): Retry would fail the same way, until another provider is
-        /// chosen.
+        /// The provider's upload limit, for a piece that cannot be made
+        /// smaller (`LongRecording`): Retry would fail the same way, until
+        /// another provider is chosen.
         case tooLarge
         /// The account is empty (OpenRouter 402, OpenAI 429 insufficient_quota),
         /// not a provider that is busy for a moment.
         case noCredit
+        /// One piece of a long recording came back empty, twice, with speech
+        /// in it. The other pieces are kept, so Retry asks for this one only.
+        case partMissing
 
         /// Whether asking again with the same audio and the same provider can
         /// work. A recording over the upload limit never will; a throttled,
@@ -148,6 +173,7 @@ public struct Transcriber: Sendable {
             // shortcut, no need to say it again. There is no text to copy.
             case .tooLarge: de("Die Aufnahme ist zu lang für den Anbieter. Einen anderen Anbieter wählen und noch einmal senden.", en: "The recording is too long for the provider. Pick another provider and send it again.")
             case .noCredit: de("Kein Guthaben beim Anbieter. Dort aufladen.", en: "No credit left at the provider. Top it up there.")
+            case .partMissing: de("Für einen Teil der Aufnahme kam kein Text zurück.", en: "Part of the recording came back without text.")
             }
         }
 
@@ -171,10 +197,22 @@ public struct Transcriber: Sendable {
                                                                    removesFillers: settings.removesFillers) {
             throw Failure.tooLarge
         }
+        do {
+            return try await ask(wav: wav, apiKey: apiKey)
+        } catch Failure.server(let status, _) where (500 ..< 600).contains(status) && settings.asksAgain {
+            // A provider that stumbled usually answers the next time: asked
+            // once more by itself before the user has to press Retry.
+            try await Task.sleep(for: .seconds(1))
+            return try await ask(wav: wav, apiKey: apiKey)
+        }
+    }
+
+    /// One request, or two of them racing where a provider is known to dawdle.
+    private func ask(wav: Data, apiKey: String) async throws -> String {
         // Counted from the start of the upload, so a long recording, whose
         // upload alone takes a while, waits longer before a second copy goes.
         guard settings.format == .openRouter, let base = settings.backupAfter else { return try await attempt(wav: wav, apiKey: apiKey) }
-        let delay = Self.backupDelay(after: base, for: wav)
+        let delay = Self.backupDelay(after: base, for: wav, sharing: settings.sharing)
 
         enum Event: Sendable {
             case answer(Result<String, any Error>)
@@ -220,8 +258,8 @@ public struct Transcriber: Sendable {
     /// `base` plus the time the upload takes at 1 Mbit/s: on a slow line the
     /// second copy started while the first was still sending, and both ran
     /// out of time sharing it. About 2.6 s more for ten seconds of audio.
-    static func backupDelay(after base: TimeInterval, for wav: Data) -> TimeInterval {
-        base + Double(max(0, wav.count - 44)) * 8 / 1_000_000
+    static func backupDelay(after base: TimeInterval, for wav: Data, sharing: Double = 1) -> TimeInterval {
+        base + Double(max(0, wav.count - 44)) * 8 / 1_000_000 * sharing
     }
 
     /// One request, tried again while the provider throttles.

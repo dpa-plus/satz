@@ -1242,6 +1242,7 @@ extension Transcriber.Failure {
         case .unreadableResponse: de("Antwort unlesbar", en: "Unreadable answer")
         case .tooLarge: de("Zu lang für den Anbieter", en: "Too long for the provider")
         case .noCredit: de("Kein Guthaben beim Anbieter", en: "No credit left")
+        case .partMissing: de("Ein Teil fehlt", en: "Part is missing")
         }
     }
 }

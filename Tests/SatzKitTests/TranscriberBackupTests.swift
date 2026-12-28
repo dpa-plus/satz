@@ -114,7 +114,9 @@ struct BackupTests {
     }
 
     @Test func whenBothFailTheFirstFailureIsReported() async {
-        let transcriber = SlowResponses.transcriber([(0.4, 503, ""), (0, 502, "")], backupAfter: 0.1)
+        var transcriber = SlowResponses.transcriber([(0.4, 503, ""), (0, 502, "")], backupAfter: 0.1)
+        // The race alone, not the second try a fault gets after it.
+        transcriber.settings.asksAgain = false
         await #expect(throws: Transcriber.Failure.server(status: 502, message: nil)) {
             try await transcriber.transcribe(wav: Data("RIFF".utf8), apiKey: "k")
         }
