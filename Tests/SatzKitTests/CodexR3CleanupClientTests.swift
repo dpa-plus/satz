@@ -146,21 +146,23 @@ private let key = "sk-test-key-not-real-0123456789"
     /// that names the temperature), the second request is never made.
     @Test func aRunCancelledWhileItWaitsAsksNothingMore() async throws {
         let server = try await StandInServer.start([
-            .init(status: 400, body: #"{"error":{"message":"temperature is not supported"}}"#, delay: 0.6),
+            .init(status: 400, body: #"{"error":{"message":"temperature is not supported"}}"#, delay: 3),
             answer("Hallo Welt, wie geht es dir?"),
         ])
         defer { server.stop() }
         let job = standIn(server)
         let run = Task { await CleanupClient().run(job, text: "hallo welt wie geht es dir") }
         await until { server.requests.count == 1 }
+        // Far apart, so a busy test machine cannot make "at once" look like
+        // waiting: 0.4 s of a 0.6 s answer failed there once.
         let cancelledAt = Date()
         run.cancel()
         let result = await run.value
-        #expect(Date().timeIntervalSince(cancelledAt) < 0.4, "does not wait for the provider")
+        #expect(Date().timeIntervalSince(cancelledAt) < 2, "does not wait for the provider")
         #expect(result.failure == .notReachable && result.detail == "cancelled")
         #expect(result.seconds == nil && result.dollars == nil && !result.answered)
         // Past the point where the 400 would have been answered and asked again.
-        try await Task.sleep(for: .milliseconds(1_000))
+        try await Task.sleep(for: .milliseconds(3_400))
         #expect(server.requests.count == 1)
     }
 

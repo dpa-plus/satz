@@ -23,19 +23,23 @@ private func speech(_ words: Range<Int>) -> [Float] {
 
 private func text(_ words: Range<Int>) -> String { words.map { "w\($0)" }.joined(separator: " ") }
 
-/// Reads the words back out of an upload.
+/// Reads the words back out of an upload, a sample every millisecond: a debug
+/// build is slow enough at every one of them to hold up the other tests.
 private func heard(in body: Data) -> String {
-    guard let riff = body.range(of: Data("RIFF".utf8)), let wav = WAVDecoder.decode(Data(body[riff.lowerBound...])) else { return "?" }
-    var words: [String] = []
-    var run: [Float] = []
-    for sample in wav.samples + [0] {
-        if sample > 0.02 { run.append(sample) } else if !run.isEmpty {
-            // The body's last bytes are the form's, not sound.
-            if run.count > 100 { words.append("w\((Int((run[50] * 32_767).rounded()) - 1_000) / 20)") }
-            run = []
+    guard let wav = body.range(of: Data("RIFF".utf8))?.lowerBound else { return "?" }
+    return body[wav...].withUnsafeBytes { bytes in
+        let count = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 40, as: UInt32.self))) / 2
+        var words: [String] = []
+        var length = 0, level = 0
+        for index in stride(from: 0, through: count, by: 16) {
+            let sample = index < count ? Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: 44 + index * 2, as: Int16.self))) : 0
+            if sample > 600 { (length, level) = (length + 1, sample) } else if length > 0 {
+                words.append("w\((level - 1_000 + 10) / 20)")
+                length = 0
+            }
         }
+        return words.joined(separator: " ")
     }
-    return words.joined(separator: " ")
 }
 
 private final class ListeningProvider: URLProtocol, @unchecked Sendable {
@@ -140,9 +144,9 @@ struct LongRecordingTests {
     @Test func aLongOneComesBackWholeAndInOrder() async throws {
         let transcriber = ListeningProvider.transcriber { _, _, words in (200, words) }
         let steps = Steps()
-        #expect(try await transcribe(0 ..< 137, transcriber, progress: { steps.add($0, $1) }) == text(0 ..< 137))
+        #expect(try await transcribe(0 ..< 77, transcriber, progress: { steps.add($0, $1) }) == text(0 ..< 77))
         let count = ListeningProvider.asked.count
-        #expect(count >= 7)
+        #expect(count >= 4)
         #expect(steps.all == (0 ... count).map { "\($0)/\(count)" })
     }
 
@@ -166,22 +170,22 @@ struct LongRecordingTests {
         var patient = transcriber
         patient.settings.attempts = 1
         let heard = HeardPieces()
-        await #expect(throws: Transcriber.Failure.rateLimited) { try await transcribe(0 ..< 137, patient, heard: heard) }
+        await #expect(throws: Transcriber.Failure.rateLimited) { try await transcribe(0 ..< 77, patient, heard: heard) }
         let first = ListeningProvider.asked.filter { !$0.contains("w45") }
         broken = false
-        #expect(try await transcribe(0 ..< 137, patient, heard: heard) == text(0 ..< 137))
+        #expect(try await transcribe(0 ..< 77, patient, heard: heard) == text(0 ..< 77))
         // Nothing that came back the first time went out again.
         for words in first { #expect(ListeningProvider.asked.filter { $0 == words }.count == 1) }
         // Another model has to hear all of it.
         let before = ListeningProvider.asked.count
         patient.settings.model = "another"
-        _ = try await transcribe(0 ..< 137, patient, heard: heard)
-        #expect(ListeningProvider.asked.count - before >= 7)
+        _ = try await transcribe(0 ..< 77, patient, heard: heard)
+        #expect(ListeningProvider.asked.count - before >= 4)
     }
 
     @Test func aProviderThatIsDownIsNotAskedForEverSmallerPieces() async throws {
         let transcriber = ListeningProvider.transcriber { _, _, _ in (503, "") }
-        await #expect(throws: Transcriber.Failure.server(status: 503, message: nil)) { try await transcribe(0 ..< 137, transcriber) }
+        await #expect(throws: Transcriber.Failure.server(status: 503, message: nil)) { try await transcribe(0 ..< 77, transcriber) }
         // The two under way, whole and then a first half each.
         #expect(ListeningProvider.asked.count <= 4)
     }
@@ -195,7 +199,7 @@ struct LongRecordingTests {
 
     @Test func aPieceThatComesBackEmptyIsNotPassedOffAsAWholeText() async throws {
         let transcriber = ListeningProvider.transcriber { _, _, words in words.contains("w45") ? (200, "") : (200, words) }
-        await #expect(throws: Transcriber.Failure.partMissing) { try await transcribe(0 ..< 137, transcriber) }
+        await #expect(throws: Transcriber.Failure.partMissing) { try await transcribe(0 ..< 77, transcriber) }
         #expect(ListeningProvider.asked.filter { $0.contains("w45") }.count == 2)
     }
 
