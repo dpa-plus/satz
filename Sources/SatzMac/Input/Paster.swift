@@ -114,12 +114,24 @@ enum Paster {
         let live = field.flatMap { resolvedField($0, in: keyboard) }
         return await paste(ours, on: pasteboard, into: live, in: keyboard, keepsOnClipboard: keepsOnClipboard,
                            shouldPaste: shouldPaste, stillFocused: {
-            if let window, keyboard.focusedWindow.map({ CFEqual($0, window) }) != true { return false }
-            if field != nil {
-                guard let live, let now = keyboard.focusedField, isIn(now, live, keyboard) else { return false }
-            }
-            return NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
+            !isElsewhere(window: window, field: field, in: keyboard)
+                && NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
         }, keys: sendCommandV)
+    }
+
+    /// Whether the app says that the keyboard is somewhere else than where
+    /// the dictation started. Saying nothing is not that: Electron apps drop
+    /// their accessibility objects while the user talks, and a busy app does
+    /// not answer in time. The text went to the clipboard then, the cursor
+    /// still in the field.
+    static func isElsewhere(window: AXUIElement?, field: AXUIElement?, in keyboard: some KeyboardPlace) -> Bool {
+        if let window {
+            if let now = keyboard.focusedWindow {
+                if !CFEqual(now, window) { return true }
+            } else if keyboard.answers { return true }
+        }
+        guard let field, keyboard.focusedField != nil else { return false }
+        return resolvedField(field, in: keyboard) == nil
     }
 
     // MARK: - Whether the field took it
@@ -433,7 +445,7 @@ enum Paster {
     /// went to another window or field of the same app meanwhile.
     static func restoreKeyboard(window: AXUIElement?, field: AXUIElement?, in keyboard: some KeyboardPlace) -> Restoration {
         let current = keyboard.focusedWindow
-        if window != nil && current == nil { return .windowGone }
+        if window != nil && current == nil && keyboard.answers { return .windowGone }
         if let window, let now = current, !CFEqual(now, window) {
             // Still there? A closed window answers no more.
             guard keyboard.exists(window) else { return .windowGone }
@@ -450,8 +462,12 @@ enum Paster {
         let accepted = keyboard.requestFocus(field)
         waitUntil(timeout: 0.2) { keyboard.focusedField.map { isIn($0, field, keyboard) } ?? false }
         guard let focused = keyboard.focusedField else {
-            // Receiving a successful response to a focus request is not
-            // sufficient if we cannot establish where the keyboard ended up.
+            // Nothing says the keyboard is anywhere else. The app took the
+            // request, or it no longer knows the field because it dropped all
+            // its accessibility objects (Electron does, when nobody has asked
+            // for them for a while), or it is too busy to answer.
+            if accepted || !keyboard.exists(field) || !keyboard.answers { return .restored }
+            Log.note("paste: field refused, the app names no focused field and refused the request")
             return .fieldRefused
         }
         if isIn(focused, field, keyboard) { return .restored }
@@ -641,6 +657,8 @@ enum Paster {
 protocol KeyboardPlace {
     var focusedWindow: AXUIElement? { get }
     var focusedField: AXUIElement? { get }
+    /// False while the app is too busy to say anything about itself.
+    var answers: Bool { get }
     /// False once the window has been closed.
     func exists(_ window: AXUIElement) -> Bool
     func bringForward(_ window: AXUIElement)
@@ -658,6 +676,8 @@ protocol KeyboardPlace {
 }
 
 extension KeyboardPlace {
+    var answers: Bool { true }
+
     /// A place that cannot tell is taken at its word; `Paster` looks at the
     /// focused field afterwards either way.
     func requestFocus(_ field: AXUIElement) -> Bool {
@@ -684,6 +704,11 @@ struct AppKeyboard: KeyboardPlace {
 
     var focusedWindow: AXUIElement? { element(kAXFocusedWindowAttribute) }
     var focusedField: AXUIElement? { element(kAXFocusedUIElementAttribute) }
+
+    var answers: Bool {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete
+    }
 
     func exists(_ window: AXUIElement) -> Bool {
         AXUIElementSetMessagingTimeout(window, 0.25)

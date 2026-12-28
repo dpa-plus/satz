@@ -21,6 +21,9 @@ private final class StubbornKeyboard: KeyboardPlace {
     var takesKeyboard: Bool
     /// False for apps that do not name their focused field at all.
     var namesFocusedField: Bool
+    /// False once the app has thrown the captured field's object away.
+    var knowsCaptured = true
+    var answers = true
     private var keyboardIn: AXUIElement = other
     private(set) var requests = 0
 
@@ -30,9 +33,9 @@ private final class StubbornKeyboard: KeyboardPlace {
         self.namesFocusedField = namesFocusedField
     }
 
-    var focusedWindow: AXUIElement? { Self.window }
+    var focusedWindow: AXUIElement? { answers ? Self.window : nil }
     var focusedField: AXUIElement? { namesFocusedField ? keyboardIn : nil }
-    func exists(_ window: AXUIElement) -> Bool { true }
+    func exists(_ window: AXUIElement) -> Bool { knowsCaptured || !CFEqual(window, Self.captured) }
     func bringForward(_ window: AXUIElement) {}
 
     func focus(_ field: AXUIElement) { _ = requestFocus(field) }
@@ -102,9 +105,38 @@ struct FieldRestoreTests {
         #expect(Paster.bringBack(window: K.window, field: K.captured, in: keyboard))
     }
 
-    @Test func anAcceptedRequestWithoutACheckableDestinationIsNotEnough() {
+    // MARK: Nothing said: no reason to keep the text back
+
+    @Test func anAppThatNamesNoFocusedFieldIsTakenAtItsAnswer() {
         let accepting = StubbornKeyboard(accepts: true, takesKeyboard: true, namesFocusedField: false)
-        #expect(!Paster.bringBack(window: K.window, field: K.captured, in: accepting))
+        #expect(Paster.bringBack(window: K.window, field: K.captured, in: accepting))
+        #expect(!Paster.isElsewhere(window: K.window, field: K.captured, in: accepting))
+    }
+
+    /// 28.12., a test with real windows: an Electron app dropped its
+    /// accessibility objects between the start of the dictation and its end.
+    @Test func anAppThatDroppedAllItsFieldsStillGetsTheText() {
+        let dropped = StubbornKeyboard(accepts: false, takesKeyboard: false, namesFocusedField: false)
+        dropped.knowsCaptured = false
+        #expect(Paster.restoreKeyboard(window: K.window, field: K.captured, in: dropped) == .restored)
+        #expect(!Paster.isElsewhere(window: K.window, field: K.captured, in: dropped))
+    }
+
+    @Test func aBusyAppStillGetsTheText() {
+        let busy = StubbornKeyboard(accepts: false, takesKeyboard: false, namesFocusedField: false)
+        busy.answers = false
+        #expect(busy.focusedWindow == nil)
+        #expect(Paster.restoreKeyboard(window: K.window, field: K.captured, in: busy) == .restored)
+        #expect(!Paster.isElsewhere(window: K.window, field: K.captured, in: busy))
+    }
+
+    @Test func aKeyboardSeenElsewhereIsElsewhere() {
+        let other = StubbornKeyboard(accepts: true, takesKeyboard: false)
+        #expect(Paster.isElsewhere(window: K.window, field: K.captured, in: other))
+        #expect(Paster.isElsewhere(window: K.other, field: nil, in: other))
+        other.knowsCaptured = false
+        #expect(Paster.isElsewhere(window: K.window, field: K.captured, in: other))
+        #expect(!Paster.isElsewhere(window: K.window, field: K.other, in: other))
     }
 
     @Test func nothingIsAskedWhereTheKeyboardAlreadyIs() {

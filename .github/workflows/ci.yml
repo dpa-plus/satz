@@ -39,6 +39,15 @@ jobs:
           test -s /tmp/snap/card.png
           test -s /tmp/snap/settings-light.png
           test -s /tmp/snap/settings-dark.png
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Paste into real windows
+        # The unit tests stand in for the other app. This really presses ⌘V,
+        # into windows of its own, and reads what arrived.
+        run: |
+          (cd desktop && npm ci --ignore-scripts && node node_modules/electron/install.js)
+          python3 scripts/e2e/paste.py dist/satz.app/Contents/MacOS/satz
 
   desktop:
     name: Desktop (${{ matrix.os }})

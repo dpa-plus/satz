@@ -183,6 +183,6 @@ for kind, visible, change in cases:
     if options.only and kind not in options.only.split(","): continue
     check(kind, visible, change=change)
 log.flush()
-print("\n".join(line for line in (work / "satz.log").read_text(errors="replace").splitlines() if "paste" in line)[-6000:])
+print("\n".join(line for line in (work / "satz.log").read_text(errors="replace").splitlines() if "dev: " not in line and "microphone startup" not in line and "card shown" not in line)[-9000:])
 print("\nALL GOOD" if not problems else "\n" + "\n".join(["PROBLEMS:", *problems]))
 stop()
