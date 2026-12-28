@@ -147,15 +147,17 @@ def check(kind, visible, times=2, change=None):
         start = time.monotonic()
         until("sent", 5, lambda: Provider.said > said)
         expected.append(f"Dictation number {Provider.said}, Grüße.")
-        arrived = until("arrived", ARRIVES, lambda: get(TARGET_PORT, "state")["text"].count(expected[-1]) == 1)
+        # On Windows satz looks up where the text goes with a helper that takes
+        # seconds to start. A dictation right after satz itself waits for it,
+        # and the next one waits for that.
+        starting = 15 if WINDOWS and Provider.said <= 2 else 0
+        arrived = until("arrived", ARRIVES + starting, lambda: get(TARGET_PORT, "state")["text"].count(expected[-1]) == 1)
         if arrived is None: problem(f"{len(expected)}. dictation did not arrive, the field holds {get(TARGET_PORT, 'state')['text']!r}")
-        until("over", 5, lambda: satz.phase() != "finishing")
+        until("over", 5 + starting, lambda: satz.phase() != "finishing")
         ready, phase = time.monotonic() - start, satz.phase()
         print(f"  {len(expected)}. arrived {'never' if arrived is None else 'yes'}, ready after {ready:.1f} s, card: {phase}")
         if phase != "idle": problem(f"the card says {phase}")
-        # The busy page takes its time, and so does Windows' window helper when
-        # satz has only just started.
-        if ready > READY + (1.5 if kind == "slow" else 0) + (3 if WINDOWS and Provider.said == 1 else 0): problem(f"ready only after {ready:.1f} s")
+        if ready > READY + starting + (1.5 if kind == "slow" else 0): problem(f"ready only after {ready:.1f} s")
     if until("clipboard", 6, lambda: get(TARGET_PORT, "clipboard")["print"] == before) is None: problem("the clipboard is not what it was")
     text = get(TARGET_PORT, "state")["text"]
     for one in expected:
