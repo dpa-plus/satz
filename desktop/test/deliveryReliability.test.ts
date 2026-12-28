@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { afterEach, test } from 'node:test'
 import { Session } from '../src/core/session'
 import { replacement, standardReplacements } from '../src/core/replacements'
 import { makeDelivery, type DeliveryDeps } from '../src/main/delivery'
 import { WindowsForeground, X11Foreground } from '../src/main/foreground'
+import { PowerShellHelper } from '../src/main/powershell'
 import { deferred, disposeAll, FakeSource, flush, settle, setup } from './sessionHarness'
 
 afterEach(disposeAll)
@@ -84,6 +86,20 @@ test('An unavailable Windows target never types in the window currently on top',
       assert.deepEqual(run.history, [['the transcript', false]])
       assert.equal(run.clipboard, 'the transcript')
     }
+  }
+})
+
+test('A machine that refuses the window helper still gets its text pasted', async () => {
+  // The real helper, with a PowerShell that ends at once, as under AppLocker.
+  const helper = new PowerShellHelper('', 'window helper', () => {}, () =>
+    spawn(process.execPath, ['-e', 'console.log("error not allowed"); process.exit(1)']) as ChildProcessWithoutNullStreams)
+  const refused = new WindowsForeground(() => {}, helper)
+  for (const text of ['first', 'second']) {
+    const run = route(refused)
+    const result = await makeDelivery(run.deps)(text, refused.current())
+    assert.equal(result.pasted, true)
+    assert.deepEqual(run.pasted, [text])
+    assert.deepEqual(run.history, [[text, true]])
   }
 })
 

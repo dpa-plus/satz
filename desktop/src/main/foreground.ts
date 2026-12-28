@@ -22,7 +22,7 @@ export interface Foreground {
    * known.
    */
   current(): Promise<string | null>
-  /** Windows must not fall through to a blind paste when the helper fails. */
+  /** Windows must not fall through to a blind paste when the helper has no answer. */
   readonly requiresTarget?: boolean
   /** Read-only check after clipboard preparation, without stealing focus. */
   stillFocused?(target: string): Promise<boolean>
@@ -238,9 +238,15 @@ function parts(target: string): { window: string; field: string | null } {
 }
 
 export class WindowsForeground implements Foreground {
-  readonly requiresTarget = true
+  /**
+   * Except on a machine that refuses the helper altogether (PowerShell
+   * blocked by AppLocker or WDAC, usual on company PCs). It can never say
+   * where the text goes, and 0.5.0 left every dictation there on the
+   * clipboard. Ctrl+V goes to the window in front, as up to 0.4.8.
+   */
+  get requiresTarget() { return !this.helper.refused }
 
-  constructor(private log: (message: string) => void, private helper: Pick<PowerShellHelper, 'ask' | 'prepare'> = new PowerShellHelper(SCRIPT, 'window helper', log)) {}
+  constructor(private log: (message: string) => void, private helper: Pick<PowerShellHelper, 'ask' | 'prepare'> & { readonly refused?: boolean } = new PowerShellHelper(SCRIPT, 'window helper', log)) {}
 
   private ask(command: string): Promise<string> {
     return this.helper.ask(command, 3000)

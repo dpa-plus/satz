@@ -98,7 +98,7 @@ Lizenzen der Modelle, die satz lädt (keines wird mitgeliefert): Parakeet TDT 0.
 
 ## Einfügen und die Zwischenablage
 
-satz merkt sich beim Start des Diktats das aktive Fenster und unter Windows nach Möglichkeit auch das Textfeld. Bei *Rückgängig* bleibt dieses Ziel erhalten. Wenn du dagegen ein verworfenes Diktat über das Tray zurückholst, wählt satz das jetzt aktive Ziel. Lässt sich das ursprüngliche Fenster oder Textfeld nicht mehr auswählen oder antwortet die Windows-Fenstererkennung nicht, bleibt der Text zum manuellen Einfügen auf der Zwischenablage.
+satz merkt sich beim Start des Diktats das aktive Fenster und unter Windows nach Möglichkeit auch das Textfeld. Bei *Rückgängig* bleibt dieses Ziel erhalten. Wenn du dagegen ein verworfenes Diktat über das Tray zurückholst, wählt satz das jetzt aktive Ziel. Lässt sich das ursprüngliche Fenster oder Textfeld nicht mehr auswählen oder antwortet die Windows-Fenstererkennung nicht, bleibt der Text zum manuellen Einfügen auf der Zwischenablage. Lässt ein PC sie gar nicht erst starten (Firmen-PCs, die PowerShell-Skripte sperren), fügt satz in das Fenster ein, das gerade vorne ist.
 
 Nach Strg+V lässt satz der Ziel-App 2,5 Sekunden Zeit, die Zwischenablage zu lesen. Erst danach gibt satz den vorherigen Inhalt samt Formatierung zurück. Was du inzwischen kopiert hast, bleibt. Mit *Text in der Zwischenablage behalten* bleibt stattdessen dein Diktat zum erneuten Einfügen verfügbar. Direkt aufeinanderfolgende Diktate warten mit dem Einfügen aufeinander. Beim Beenden wartet satz noch ausstehende Einfügungen ab.
 

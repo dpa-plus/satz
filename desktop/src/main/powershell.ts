@@ -37,6 +37,9 @@ export class PowerShellHelper {
   constructor(private script: string, private name: string, private log: (message: string) => void,
     private spawnScript: SpawnScript = spawnPowerShell, private now: () => number = Date.now) {}
 
+  /** Whether this machine would not start it, as opposed to one that runs and has no answer. */
+  get refused() { return this.now() < this.brokenUntil }
+
   /** Started ahead of the first call, where that takes long. */
   prepare() { this.start().catch(() => {}) }
 
