@@ -64,3 +64,20 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      # The unit tests stand in for the other app. These really press Ctrl+V,
+      # into windows of their own, and read what arrived.
+      - name: Paste into real windows (Linux)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb openbox dbus-x11 x11-utils > /dev/null
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "openbox & sleep 1; python3 scripts/e2e/paste.py desktop/node_modules/electron/dist/electron desktop"
+      - name: Paste into real windows (Windows)
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: bash
+        env:
+          PYTHONUTF8: 1
+        run: |
+          python scripts/e2e/paste.py desktop/node_modules/electron/dist/electron.exe desktop
+          python scripts/e2e/paste.py --no-helper --only editable,helper desktop/node_modules/electron/dist/electron.exe desktop

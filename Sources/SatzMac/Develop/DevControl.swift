@@ -56,10 +56,13 @@ final class DevControl {
         self.card = card
         self.stateFile = stateFile
         // Never paste during a test: the text would land in whatever app the
-        // person at the Mac is using.
-        session.deliverOverride = { [weak self] text in
-            self?.delivered.append(text)
-            self?.dump()
+        // person at the Mac is using. Only scripts/e2e/paste.py asks for it,
+        // with a window of its own in front.
+        if !LaunchMode.pastesInTest {
+            session.deliverOverride = { [weak self] text in
+                self?.delivered.append(text)
+                self?.dump()
+            }
         }
         observer = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("plus.dpa.satz.dev"), object: nil, queue: .main

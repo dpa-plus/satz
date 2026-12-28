@@ -35,12 +35,16 @@ public enum LaunchMode: Equatable, Sendable {
         if arguments.contains(where: { $0.hasPrefix("--test-cleanup-remote=") }) {
             return .invalid("--test-cleanup-remote takes no value")
         }
+        if arguments.contains(where: { $0.hasPrefix("--test-paste=") }) {
+            return .invalid("--test-paste takes no value")
+        }
 
         let stateFile = value(of: "--dev-control", in: arguments)
         let modelsFolder = value(of: "--models-dir", in: arguments)
         let testAudio = value(of: "--test-audio", in: arguments)
         let testMedia = arguments.contains("--test-media")
         let testCleanupRemote = arguments.contains("--test-cleanup-remote")
+        let testPaste = arguments.contains("--test-paste")
         switch (stateFile, modelsFolder) {
         case (nil, nil):
             // Clips for the microphone, or the user's music left alone, mean
@@ -49,6 +53,7 @@ public enum LaunchMode: Equatable, Sendable {
             if testAudio != nil { return .invalid("--test-audio works only with --dev-control <state file>") }
             if testMedia { return .invalid("--test-media works only with --dev-control <state file>") }
             if testCleanupRemote { return .invalid("--test-cleanup-remote works only with --dev-control <state file>") }
+            if testPaste { return .invalid("--test-paste works only with --dev-control <state file>") }
             return .normal
         case (nil, .some): return .invalid("--models-dir works only with --dev-control <state file>")
         case (.some(nil), _): return .invalid("--dev-control needs a state file")
@@ -85,6 +90,12 @@ public enum LaunchMode: Equatable, Sendable {
         CommandLine.arguments.contains("--test-media")
     }
 
+    /// Whether this test run really pastes (`--test-paste`), as on Windows and
+    /// Linux. For scripts/e2e/paste.py, which puts a window of its own in front.
+    public static var pastesInTest: Bool {
+        CommandLine.arguments.contains("--test-paste")
+    }
+
     /// Whether cleanup may go only to this computer: in test mode, unless the
     /// test passes `--test-cleanup-remote`. A test copy shares the key files
     /// with the real satz, so `cleanup:on` with the provider that transcribes
@@ -101,7 +112,7 @@ public enum LaunchMode: Equatable, Sendable {
         value(of: flag, in: arguments) ?? nil
     }
 
-    private static let testFlags = ["--dev-control", "--models-dir", "--test-audio", "--test-media", "--test-cleanup-remote"]
+    private static let testFlags = ["--dev-control", "--models-dir", "--test-audio", "--test-media", "--test-cleanup-remote", "--test-paste"]
 
     /// nil when the flag is absent, .some(nil) when it has no usable value
     /// (none, empty, or the next flag).

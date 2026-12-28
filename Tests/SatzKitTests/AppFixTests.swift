@@ -35,7 +35,7 @@ import Testing
 @Test func clipsAndMusicFlagsNeedATestCopy() {
     // `--test-audio x.wav` alone used to be the user's own satz recording from
     // a clip; `--test-media` alone would pause their music from a test.
-    for alone in [["satz", "--test-audio", "/a.wav"], ["satz", "--test-audio=/a.wav"], ["satz", "--test-media"]] {
+    for alone in [["satz", "--test-audio", "/a.wav"], ["satz", "--test-audio=/a.wav"], ["satz", "--test-media"], ["satz", "--test-paste"]] {
         guard case .invalid = LaunchMode.parse(alone) else { Issue.record("ran \(alone) as the real satz"); continue }
     }
     #expect(LaunchMode.parse(["satz", "--test-audio=/a.wav", "--dev-control=/s/state.json", "--test-media"])
@@ -47,6 +47,9 @@ import Testing
     }
     guard case .invalid = LaunchMode.parse(["satz", "--dev-control", "/s/state.json", "--test-media=yes"]) else {
         Issue.record("accepted a value for the --test-media switch"); return
+    }
+    guard case .invalid = LaunchMode.parse(["satz", "--dev-control", "/s/state.json", "--test-paste=no"]) else {
+        Issue.record("accepted a value for the --test-paste switch"); return
     }
 }
 

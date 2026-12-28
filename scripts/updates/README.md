@@ -39,7 +39,9 @@ progress never changes underneath a reader. Do not modify a signed feed.
    their SHA256 entries in the GitHub release. Preserve the corresponding source
    archive and license notices. The CDN workflow checks hashes, copies the
    version folder first, and then publishes `latest/` and the release manifest.
-5. Test the final public feed and packages before announcing availability.
+5. Dictate into real windows with the staged app: `python3 scripts/e2e/paste.py
+   /absolute/path/to/stage/satz.app/Contents/MacOS/satz`.
+6. Test the final public feed and packages before announcing availability.
 
 The updater key and Apple's Developer ID certificate are separate. Creating the
 updater key does not provide Apple signing or notarization. Those require the
