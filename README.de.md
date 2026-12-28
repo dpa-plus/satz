@@ -96,9 +96,9 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 | Was in anderen Apps schiefgeht | Was satz tut |
 |---|---|
 | Das letzte Wort wird abgeschnitten | Das Mikrofon bleibt 400 ms nach deinem Stopp offen |
-| Zerstückeltes Audio verstümmelt Wörter | Die Cloud-Transkription bekommt die ganze Aufnahme; die Grenzen lokaler Modelle stehen weiter unten |
-| Es dreht sich endlos | Jede Anfrage hat ein Zeitlimit; ein Fehler bleibt mit *Nochmal* auf der Karte |
-| Eine abgebrochene Verbindung verliert deine Sprache | Das Audio bleibt erhalten, bis es gesendet ist |
+| Zerstückeltes Audio verstümmelt Wörter | Die Cloud-Transkription bekommt die ganze Aufnahme. Nur was länger ist, als ein Anbieter auf einmal nimmt (7 bis 20 Minuten), geht in Teilen hin, geschnitten in den Pausen zwischen Sätzen; die Grenzen lokaler Modelle stehen weiter unten |
+| Es dreht sich endlos | Jede Anfrage hat ein Zeitlimit; ein Fehler bleibt mit *Nochmal* auf der Karte, und das sendet nur, was noch fehlt |
+| Eine abgebrochene Verbindung, ein Absturz oder eine Ablehnung verliert deine Sprache | Die Aufnahme wird beim Sprechen auf die Festplatte geschrieben und bleibt dort, bis ihr Text da ist. Was noch keinen Text hat, wartet im Menü und im Verlauf unter *Noch nicht transkribiert* |
 | Das Textfeld reagiert langsam | Auf dem Mac heißt *Einfügen prüfen*, dass die App das Einfügen nicht bestätigt hat. Prüfe zuerst das Feld. Fehlt der Text, klick auf *Kopieren* und füge ihn einmal ein. |
 | Du hast das Textfeld gewechselt | Wenn das System das Ziel meldet, prüft satz es vor dem Einfügen erneut. Lässt sich das ursprüngliche Ziel nicht wieder auswählen, bleibt der Text in der Zwischenablage. |
 | Du hattest schon etwas kopiert | Nach dem Einfügen kommt der vorherige Inhalt zurück, sofern du inzwischen nichts anderes kopiert hast und *Text in der Zwischenablage behalten* ausgeschaltet ist. |
@@ -111,7 +111,7 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 | OpenAI | GPT Transcribe | Auch GPT-4o (mini) Transcribe, Whisper |
 | Groq | Whisper Large v3 Turbo | Sehr schnell |
 | Microsoft | MAI-Transcribe 2 | Direkt von Azure AI Speech: der Schlüssel deiner Speech-Ressource und ihre Region (standardmäßig North Europe, in der EU) oder die Adresse deiner eigenen Ressource. Auch normales Azure Speech |
-| Google | Gemini 3.5 Transcribe | Direkt von der Gemini API: ein Schlüssel aus [Google AI Studio](https://aistudio.google.com/apikey). Mit einem kostenlosen Schlüssel darf Google dein Audio nutzen, um seine Produkte zu verbessern; schalte die Abrechnung ein, um das zu verhindern. Eine Aufnahme von über etwa 7 Minuten wird abgelehnt, bevor sie gesendet wird |
+| Google | Gemini 3.5 Transcribe | Direkt von der Gemini API: ein Schlüssel aus [Google AI Studio](https://aistudio.google.com/apikey). Mit einem kostenlosen Schlüssel darf Google dein Audio nutzen, um seine Produkte zu verbessern; schalte die Abrechnung ein, um das zu verhindern. |
 | Eigener | deine URL und dein Modell | Jeder OpenAI-kompatible Endpunkt |
 | Lokal | Whisper Large v3 Turbo | Auf deinem eigenen Computer, ohne Schlüssel, siehe unten |
 
@@ -223,6 +223,7 @@ Die Zeiten wurden im Oktober 2026 von Deutschland aus über OpenRouter gemessen;
 - Dein Audio geht direkt von deinem Computer an den Anbieter, den du gewählt hast. Es gibt keinen satz-Server. Mit *Lokal* verlässt es deinen Computer nie.
 - Der Schlüssel liegt nur auf deinem Computer: auf dem Mac in `~/Library/Application Support/satz/keys`, nur für deinen Benutzer lesbar. satz zeigt ihn dir nach dem Sichern nie wieder an.
 - Ist *Text aufräumen* an, geht der Text (nie das Audio) mit deinem Wortschatz auch an das Modell, das du dafür gewählt hast; mit Apples Modell bleibt er auf deinem Mac.
+- Während du diktierst, liegt die Aufnahme auch auf deinem Computer, nur für deinen Benutzer lesbar (auf dem Mac in `~/Library/Application Support/satz/recordings`). Sie wird gelöscht, sobald der Text eingefügt ist oder du sie verwirfst. Eine Aufnahme, die nicht transkribiert werden konnte, bleibt, bis das gelingt oder du sie in den Papierkorb legst.
 - Der Verlauf bleibt auf deinem Computer. Ist die Datei auf dem Mac beschädigt, übernimmt satz lesbare Einträge und sichert das Original vor dem Überschreiben. *Leeren* und das Ausschalten des Verlaufs löschen auch diese Sicherungen.
 
 ## Fragen

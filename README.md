@@ -96,9 +96,9 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 | What goes wrong in other apps | What satz does |
 |---|---|
 | The last word gets cut off | The microphone stays open for 400 ms after you stop |
-| Chopped-up audio mangles words | Cloud transcription gets the whole recording; the limits of local models are described further down |
-| It spins forever | Every request has a timeout; an error stays on the card with *Retry* |
-| A dropped connection loses your speech | The audio is kept until it is sent |
+| Chopped-up audio mangles words | Cloud transcription gets the whole recording. Only past what a provider takes at once (7 to 20 minutes) is it sent in parts, cut at pauses between sentences; the limits of local models are described further down |
+| It spins forever | Every request has a timeout; an error stays on the card with *Retry*, which only sends what is still missing |
+| A dropped connection, a crash or a refusal loses your speech | The recording is written to disk while you talk and stays there until its text is out. Anything without a text waits under *Not transcribed yet* in the menu and the history |
 | A field is slow to paste | On Mac, *Check paste* means the editor did not confirm insertion. Check the field first. If the words are missing, click *Copy* on the card, then paste once. |
 | You changed fields | Where the system exposes the destination, satz checks it again before pasting. If the original target cannot be restored, the words stay on the clipboard. |
 | You already copied something | After pasting, satz restores the earlier clipboard if you have not copied something else and *Keep text on the clipboard* is off. |
@@ -111,7 +111,7 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 | OpenAI | GPT Transcribe | Also GPT-4o (mini) Transcribe, Whisper |
 | Groq | Whisper Large v3 Turbo | Very fast |
 | Microsoft | MAI-Transcribe 2 | Directly from Azure AI Speech: the key of your Speech resource and its region (North Europe by default, in the EU) or the address of your own resource. Also regular Azure Speech |
-| Google | Gemini 3.5 Transcribe | Directly from the Gemini API: a key from [Google AI Studio](https://aistudio.google.com/apikey). With a free key Google may use your audio to improve its products; turn on billing to prevent that. A recording longer than about 7 minutes is rejected before it is sent |
+| Google | Gemini 3.5 Transcribe | Directly from the Gemini API: a key from [Google AI Studio](https://aistudio.google.com/apikey). With a free key Google may use your audio to improve its products; turn on billing to prevent that. |
 | Custom | your URL and your model | Any OpenAI-compatible endpoint |
 | Local | Whisper Large v3 Turbo | On your own computer, no key, see below |
 
@@ -223,6 +223,7 @@ The times were measured in October 2026 from Germany via OpenRouter; the prices 
 - Your audio goes directly from your computer to the provider you chose. There is no satz server. With *Local* it never leaves your computer.
 - The key is stored only on your computer: on the Mac in `~/Library/Application Support/satz/keys`, readable only by your user. satz never shows it to you again after saving.
 - If *Clean up the text* is on, the text (never the audio) also goes, with your vocabulary, to the model you chose for it; with Apple's model it stays on your Mac.
+- While you dictate, the recording is also kept on your computer, readable only by your user (on the Mac in `~/Library/Application Support/satz/recordings`). It is deleted as soon as the text is pasted or you discard it. A recording that could not be transcribed stays until it is, or until you move it to the Trash.
 - History is stored locally. If a Mac history file is damaged, satz keeps readable entries and saves a private recovery copy before replacing the original. *Clear* and turning history off also delete these copies.
 
 ## Questions
