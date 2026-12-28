@@ -290,4 +290,4 @@ Live tests talk to a real endpoint and are skipped without a key:
 
 The source code of satz itself is licensed under MIT. See [LICENSE](LICENSE). Made by [DPA Plus](https://dpa.plus).
 
-Bundled dependencies keep their own licenses. The packages for Windows x64 and Linux contain a native library under GPL-3.0-or-later. The licenses, the source code and the build instructions are in the [notes on bundled software](Resources/Licenses/README.md) and in the [corresponding source code download](https://github.com/dpa-plus/satz/releases/download/v0.4.8/satz-0.4.8-source.tar.gz).
+Bundled dependencies keep their own licenses. The packages for Windows x64 and Linux contain a native library under GPL-3.0-or-later. The licenses, the source code and the build instructions are in the [notes on bundled software](Resources/Licenses/README.md) and in the [corresponding source code download](https://github.com/dpa-plus/satz/releases/download/v0.5.0/satz-0.5.0-source.tar.gz).
