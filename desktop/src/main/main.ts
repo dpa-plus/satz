@@ -397,9 +397,9 @@ async function start() {
     const menu = Menu.buildFromTemplate([
       ...(problem ? [{ label: de(`Nicht bereit: ${problem}`, `Not ready: ${problem}`), click: openSettings }, { type: 'separator' as const }] : []),
       ...(store.persistenceIssue ? [{ label: historyIssueText(store.persistenceIssue, store.prefs.language).title, enabled: false }, { type: 'separator' as const }] : []),
-      ...(recordings.saved.length ? [
+      ...(recordings.waiting.length ? [
         { label: de('Noch nicht transkribiert', 'Not transcribed yet'), enabled: false },
-        ...recordings.saved.slice(0, 4).map(saved => ({
+        ...recordings.waiting.slice(0, 4).map(saved => ({
           label: de(`${savedTitle(saved, 'de')} transkribieren (${savedWhy(saved, 'de')})`, `Transcribe ${savedTitle(saved, 'en')} (${savedWhy(saved, 'en')})`),
           enabled: session.canRestore, click: () => { void session.open(saved.id) },
         })),
@@ -408,6 +408,9 @@ async function start() {
       ...(recent.length ? [{ label: de('Zuletzt (klicken zum Kopieren)', 'Recent (click to copy)'), enabled: false }, ...recent] : []),
       { label: de(`Ganzer Verlauf (${store.history.length})…`, `All history (${store.history.length})…`), click: openHistory },
       { type: 'separator' as const },
+      // The last one closed before it had a text; the others are in the history.
+      ...(session.canRestore ? recordings.saved.filter(s => s.draft.closed).slice(0, 1).map(saved => (
+        { label: de(`Verworfenes transkribieren (${savedTitle(saved, 'de')})`, `Transcribe discarded (${savedTitle(saved, 'en')})`), click: () => { void session.open(saved.id) } })) : []),
       ...(session.discarded && session.canRestore ? [{ label: de('Verworfenes zurückholen', 'Restore discarded'), click: () => session.restoreLast() }, { type: 'separator' as const }] : []),
       { label: de('Einstellungen…', 'Settings…'), click: openSettings },
       { label: de('Nach Updates suchen…', 'Check for updates…'), click: () => openWindow('history', true) },
@@ -477,11 +480,14 @@ async function start() {
   /** The folder of one in the list, never a path the page names. */
   const savedFolder = (id: unknown) => { const saved = recordings.saved.find(s => s.id === id); return saved && recordings.folderOf(saved.id) }
   // Into the Trash, not deleted: half an hour of talking is one slip of the hand away from the button beside it.
-  ipcMain.handle('recordings:trash', async (_e, id: unknown) => {
-    const folder = savedFolder(id)
-    try { if (folder) await shell.trashItem(folder) } catch (error) { log(`recording not moved to the Trash: ${(error as Error).message}`) }
+  async function trashRecordings(folders: (string | undefined)[]) {
+    for (const folder of folders) {
+      try { if (folder) await shell.trashItem(folder) } catch (error) { log(`recording not moved to the Trash: ${(error as Error).message}`) }
+    }
     recordings.refresh()
-  })
+  }
+  ipcMain.handle('recordings:trash', (_e, id: unknown) => trashRecordings([savedFolder(id)]))
+  ipcMain.handle('recordings:trash-all', () => trashRecordings(recordings.saved.map(s => recordings.folderOf(s.id))))
   ipcMain.handle('recordings:show', (_e, id: unknown) => { const folder = savedFolder(id); if (folder) shell.showItemInFolder(path.join(folder, 'dictation.json')) })
   ipcMain.handle('history:remove', (_e, id: string) => { const result = store.removeHistory(id); historyChanged(result); return result })
   ipcMain.handle('history:copy', (_e, text: string) => { clipboard.writeText(nativeClipboardText(text)) })

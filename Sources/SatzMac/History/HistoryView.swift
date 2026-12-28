@@ -20,7 +20,7 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 16) {
             HistoryStorageWarning(history: history)
             if let recordings, !recordings.saved.isEmpty {
-                SavedRecordings(recordings: recordings, shown: 4, canOpen: canOpen, open: open)
+                SavedRecordings(recordings: recordings, list: recordings.saved, shown: 3, canOpen: canOpen, open: open)
             }
             if !history.entries.isEmpty { search }
 

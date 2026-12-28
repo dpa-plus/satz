@@ -345,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         withObservationTracking {
             // The family is read too, so the dot takes a newly picked colour.
             _ = Look.shared.family
-            menuBar.needsAttention = !setup.isComplete || shortcut.status == .taken || !recordings.saved.isEmpty
+            menuBar.needsAttention = !setup.isComplete || shortcut.status == .taken || !recordings.waiting.isEmpty
         } onChange: { [weak self] in
             Task { @MainActor in self?.watchAttention() }
         }

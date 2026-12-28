@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { afterEach } from 'node:test'
+import type { AudioSource } from '../src/core/session'
 import { TranscriptionFailure } from '../src/core/transcriber'
 import { decodeWAV } from '../src/core/wav'
 import { RecordingFiles } from '../src/main/recordings'
@@ -43,18 +44,17 @@ test('a refused recording survives the next one being thrown away, and is writte
   assert.equal(d.recordings.saved[0].draft.failure, 'No connection')
   d.sources[1].say()
   d.session.discard() // this is what used to be the end of the first one
-  assert.equal(phase(d.session), 'discarded')
-  assert.equal(d.onDisk().length, 1)
+  assert.equal(d.onDisk().length, 2)
 
   d.online.is = true
-  await d.session.open(d.recordings.saved[0].id)
+  await d.session.open(d.recordings.waiting[0].id)
   assert.equal(phase(d.session), 'paused')
   assert.equal(d.session.plainText(), 'die ersten zwanzig minuten')
-  assert.equal(d.recordings.saved.length, 0)
-  assert.equal(d.onDisk().length, 1, 'not gone before it is out')
+  assert.equal(d.recordings.waiting.length, 0)
+  assert.equal(d.onDisk().length, 2, 'not gone before it is out')
   d.session.press(); await settle()
   assert.deepEqual(d.delivered, ['die ersten zwanzig minuten'])
-  assert.equal(d.onDisk().length, 0)
+  assert.equal(d.onDisk().length, 1)
 })
 
 test('× on a failed card keeps the recording; a second one only closes the notice', async () => {
@@ -78,18 +78,109 @@ test('Retry delivers and leaves nothing behind', async () => {
   assert.equal(d.onDisk().length + d.recordings.saved.length, 0)
 })
 
-test('what is thrown away or pasted does not stay on disk', async () => {
-  const d = desk(['eins', 'zwei'])
+test('closing the card keeps what has no text yet, however short, and Undo goes on in the same files', async () => {
+  const d = desk(['ja', ' und nein'])
   d.online.is = true
   await talk(d, 0)
-  d.session.quitting() // written down, as every five seconds
-  assert.equal(d.onDisk().length, 1)
   d.session.discard()
+  assert.equal(phase(d.session), 'saved')
+  assert.deepEqual(d.recordings.saved.map(s => [s.draft.failure, s.draft.closed]), [['Discarded', true]])
+  assert.equal(d.recordings.waiting.length, 0, 'nothing that waits for the user')
+  const id = d.recordings.saved[0].id
+  d.session.undoDiscard(); await settle()
+  assert.equal(d.session.plainText(), 'ja')
+  assert.equal(d.recordings.currentID, id)
+  assert.equal(d.recordings.saved.length, 0)
+  d.session.toggleMicrophone(); await settle()
+  d.sources[1].say(); d.session.quitting()
+  assert.equal(d.onDisk()[0].draft.closed, undefined)
+  d.session.press(); await settle()
+  assert.deepEqual(d.delivered, ['ja und nein'])
+  assert.equal(d.onDisk().length, 0)
+})
+
+test('Undo after the files went to the Trash writes them again', async () => {
+  const d = desk(['noch da'])
+  d.online.is = true
+  await talk(d, 0)
+  d.session.discard()
+  fs.rmSync(d.recordings.folderOf(d.recordings.saved[0].id), { recursive: true })
+  d.session.undoDiscard(); await settle()
+  d.session.quitting()
+  assert.equal(d.onDisk().length, 1)
+  d.session.press(); await settle()
+  assert.deepEqual(d.delivered, ['noch da'])
+})
+
+test('Undo after a failure that fails again says so', async () => {
+  const d = desk(['nochmal'])
+  await talk(d, 0)
+  d.session.press(); await settle()
+  d.session.discard()
+  d.session.undoDiscard()
+  assert.equal(phase(d.session), 'paused')
+  await settle()
+  assert.equal(phase(d.session), 'failed')
+  d.session.discard()
+  assert.equal(d.recordings.waiting.length, 1)
+})
+
+test('a text the user does not want is not kept as a recording', async () => {
+  const d = desk(['fertig'])
+  d.online.is = true
+  await talk(d, 0)
+  d.session.toggleMicrophone(); await settle()
+  assert.equal(d.session.plainText(), 'fertig')
+  d.session.discard()
+  assert.equal(phase(d.session), 'discarded')
   assert.equal(d.onDisk().length, 0)
   d.session.undoDiscard(); await settle()
-  assert.equal(d.session.plainText(), 'eins')
   d.session.press(); await settle()
-  assert.deepEqual(d.delivered, ['eins'])
+  assert.deepEqual(d.delivered, ['fertig'])
+  assert.equal(d.onDisk().length, 0)
+})
+
+/** A microphone that hears `seconds` of a quiet room. */
+class Room implements AudioSource {
+  constructor(private seconds: number) {}
+  async start() {}
+  get sampleCount() { return this.seconds * 16_000 }
+  samples(from: number, to: number) { return new Float32Array(Math.max(0, Math.min(to, this.sampleCount) - from)).fill(0.0001) }
+  async finishSamples() { return this.samples(0, this.sampleCount) }
+  cancel() {}
+}
+
+test('what seemed silent is kept, and sent when asked for by name', async () => {
+  let asked = 0, answer = 'ganz leise'
+  const d = desk([], { realGate: true, makeSource: () => new Room(3), transcribe: async () => { asked++; return answer } })
+  d.session.press(); await settle()
+  d.session.press(); await settle()
+  assert.deepEqual(d.session.phase, { kind: 'failed', message: 'Nothing heard', canRetry: false })
+  assert.equal(asked, 0)
+  assert.deepEqual(d.recordings.saved.map(s => [s.seconds, s.draft.failure]), [[3, 'Nothing heard']])
+  assert.equal(d.recordings.waiting.length, 0)
+  d.session.discard()
+  answer = ''
+  await d.session.open(d.recordings.saved[0].id)
+  assert.equal(phase(d.session), 'failed', 'not an empty card that says Paused')
+  assert.equal(d.recordings.saved.length, 1)
+  d.session.discard()
+  answer = 'ganz leise'
+  await d.session.open(d.recordings.saved[0].id)
+  assert.equal(asked, 2)
+  d.session.press(); await settle()
+  assert.deepEqual(d.delivered, ['ganz leise'])
+  assert.equal(d.onDisk().length, 0)
+})
+
+test('the shortcut hit by mistake leaves nothing', async () => {
+  const d = desk([], { realGate: true, makeSource: () => new Room(1) })
+  d.session.press(); await settle()
+  d.session.press(); await settle()
+  assert.equal(phase(d.session), 'failed')
+  d.session.press(); await settle()
+  d.session.discard()
+  assert.equal(phase(d.session), 'discarded')
   assert.equal(d.onDisk().length, 0)
 })
 

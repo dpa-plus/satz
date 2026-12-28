@@ -267,7 +267,14 @@ enum SnapshotRenderer {
         long.failure = de("Zeitüberschreitung", en: "Timed out")
         var short = RecordingStore.Draft(started: .now.addingTimeInterval(-26 * 3600), app: "Mail")
         short.runs = [.init(text: "Bitte schick mir die Unterlagen bis Freitag, und denk an die Rechnung.", segment: 1)]
-        return Recordings(folder: nil, saved: [.init(id: UUID(), draft: long, seconds: 1_873), .init(id: UUID(), draft: short, seconds: 42)])
+        // And what the user closed: in the menu only the last, at the bottom.
+        let closed = (1 ... 4).map { index in
+            var draft = RecordingStore.Draft(started: .now.addingTimeInterval(-30 * 3600 - Double(index) * 700), app: "Slack")
+            draft.failure = de("Verworfen", en: "Discarded")
+            draft.closed = true
+            return RecordingStore.Saved(id: UUID(), draft: draft, seconds: Double(index * 7))
+        }
+        return Recordings(folder: nil, saved: [.init(id: UUID(), draft: long, seconds: 1_873), .init(id: UUID(), draft: short, seconds: 42)] + closed)
     }
 
     private static var menuSheet: some View {

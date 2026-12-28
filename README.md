@@ -73,7 +73,7 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 - **Pause** with the microphone button to think. Your text appears at every pause.
 - **Click anywhere in the text**, and what you say next goes there. On the Mac you can also type into it by hand.
 - **Hide the text** with the eye if you only want the small waveform.
-- **Throw it away** with ×, then you can click *Undo* for a few seconds, and *Restore* in the menu bar after that.
+- **Close it** with × or Escape. What has no text yet is kept as a recording, however short, and you can transcribe it later from the menu or the history. *Undo* brings it straight back.
 - **Move the card** wherever you want. It stays where you put it and never leaves the screen.
 - **Music pauses on its own** while you speak (Spotify, Apple Music, YouTube in the browser, anything the system reports as playing) and resumes when you are done. Only what was playing, and only what satz paused.
 
@@ -223,7 +223,7 @@ The times were measured in October 2026 from Germany via OpenRouter; the prices 
 - Your audio goes directly from your computer to the provider you chose. There is no satz server. With *Local* it never leaves your computer.
 - The key is stored only on your computer: on the Mac in `~/Library/Application Support/satz/keys`, readable only by your user. satz never shows it to you again after saving.
 - If *Clean up the text* is on, the text (never the audio) also goes, with your vocabulary, to the model you chose for it; with Apple's model it stays on your Mac.
-- While you dictate, the recording is also kept on your computer, readable only by your user (on the Mac in `~/Library/Application Support/satz/recordings`). It is deleted as soon as the text is pasted or you discard it. A recording that could not be transcribed stays until it is, or until you move it to the Trash.
+- While you dictate, the recording is also kept on your computer, readable only by your user (on the Mac in `~/Library/Application Support/satz/recordings`). It is deleted as soon as its text is pasted. A recording that has no text yet stays, also when you close it with ×, until it is transcribed or you move it to the Trash (*Delete all* in the history does that for all of them).
 - History is stored locally. If a Mac history file is damaged, satz keeps readable entries and saves a private recovery copy before replacing the original. *Clear* and turning history off also delete these copies.
 
 ## Questions

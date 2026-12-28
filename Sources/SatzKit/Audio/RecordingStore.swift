@@ -49,6 +49,9 @@ public final class RecordingStore: @unchecked Sendable {
         public var nextID = 1
         /// Why there is no text yet, in the words the card used.
         public var failure: String?
+        /// The user closed it before there was a text: kept like the others,
+        /// but nothing that waits for them.
+        public var closed: Bool?
 
         public init(started: Date, app: String?) {
             self.started = started

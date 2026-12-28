@@ -24,9 +24,9 @@ struct PopoverView: View {
             problem
             HistoryStorageWarning(history: history)
             // Above what is done: this is what still needs the user.
-            if let recordings, !recordings.saved.isEmpty {
-                SavedRecordings(recordings: recordings, shown: 2, canOpen: actions.canRestore(), open: actions.transcribe,
-                                all: actions.openHistory)
+            if let recordings, !recordings.waiting.isEmpty {
+                SavedRecordings(recordings: recordings, list: recordings.waiting, shown: 2, canOpen: actions.canRestore(),
+                                open: actions.transcribe, all: actions.openHistory)
             }
 
             if let latest = history.entries.first {
@@ -42,6 +42,10 @@ struct PopoverView: View {
             // Not while dictating: it would have nowhere to go.
             if let snapshot = discarded.last, actions.canRestore() {
                 DiscardedRow(preview: snapshot.preview, restore: actions.restore)
+            }
+            // The last one closed before it had a text; the others are in the history.
+            if let closed = recordings?.lastClosed, actions.canRestore() {
+                DiscardedRow(preview: closed.draft.text.isEmpty ? closed.title : closed.draft.text) { actions.transcribe(closed) }
             }
 
             Rule()

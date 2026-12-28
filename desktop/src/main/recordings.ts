@@ -14,8 +14,9 @@ import { encodeWAV } from '../core/wav'
  * One folder per dictation, readable only by the user like the history: the
  * audio as ordinary WAV files, which any player opens, and the text so far
  * with its placeholders beside them. A dictation leaves the disk when its text
- * was delivered or the user threw it away. One that failed once stays until
- * its text is out or the user deletes it by name.
+ * is out, or when the user throws it away with nothing in it left to write.
+ * Whatever has no text yet stays, however short: × and Escape only close the
+ * card, and deleting a recording is a button of its own.
  */
 const RATE = 16_000
 const HEADER = 44
@@ -30,6 +31,8 @@ interface Current {
   last: string
   damaged: boolean
   kept: boolean
+  /** `base` before the user closed it, for Undo. */
+  open?: Draft
 }
 
 export class RecordingFiles implements Recordings {
@@ -38,6 +41,8 @@ export class RecordingFiles implements Recordings {
   private current: Current | null = null
   /** Deliveries under way: their files are still there, and nothing the user has to see to. */
   private delivering = new Set<string>()
+  /** The one the card let go of last, for Undo: it goes on in its files. */
+  private before: Current | null = null
 
   constructor(private folder: string, private log: (message: string) => void = () => {}, private changed: () => void = () => {}) {
     // Without telling: satz's tray and window do not exist yet.
@@ -45,6 +50,9 @@ export class RecordingFiles implements Recordings {
   }
 
   get isWriting() { return this.current !== null }
+  get currentID() { return this.current?.id ?? null }
+  /** Those that failed or were interrupted. The rest the user closed. */
+  get waiting() { return this.saved.filter(s => !s.draft.closed) }
   get isKept() { return this.current?.kept === true }
 
   folderOf(id: string) { return path.join(this.folder, id) }
@@ -132,7 +140,15 @@ export class RecordingFiles implements Recordings {
   keep(failure: string) {
     if (!this.current) return
     this.current.kept = true
-    this.current.base = { ...this.current.base, failure }
+    this.current.base = { ...this.current.base, failure, closed: undefined }
+  }
+
+  /** The user closed it, or nothing was heard in it: it stays, as one that waits for nobody. One that failed keeps saying why. */
+  close(reason: string) {
+    const now = this.current
+    if (!now || now.kept) return
+    now.open = now.base
+    now.base = { ...now.base, failure: reason, closed: true }
   }
 
   /** Whether everything said is safe on disk. */
@@ -144,8 +160,22 @@ export class RecordingFiles implements Recordings {
   /** The card lets go of it; what is on disk stays and joins the list. */
   release() {
     if (!this.current) return
+    this.before = this.current
     this.current = null
     this.refresh()
+  }
+
+  /** Undo, right after `release`: the same dictation, in the same files. False for any other one. */
+  takeBack(id: string): boolean {
+    const before = this.before
+    if (!before || before.id !== id) return false
+    this.release()
+    this.before = null
+    this.current = { ...before, base: before.open ?? before.base, open: undefined, last: '' }
+    // Moved to the Trash in between, or never whole: written once more.
+    if (!this.isSafe) this.rewrite()
+    this.refresh()
+    return true
   }
 
   /** The user threw it away. */
@@ -153,6 +183,7 @@ export class RecordingFiles implements Recordings {
     if (!this.current) return
     this.erase(this.current.id)
     this.release()
+    this.before = null
   }
 
   /** The card closes while the text is being pasted: it goes once that worked, and joins the list if not. */

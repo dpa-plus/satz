@@ -73,7 +73,7 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 - **Pausiere** mit dem Mikrofon-Knopf, um nachzudenken. Dein Text erscheint bei jeder Pause.
 - **Klick irgendwo in den Text**, und was du als Nächstes sagst, kommt dorthin. Auf dem Mac kannst du auch von Hand darin tippen.
 - **Blende den Text aus** mit dem Auge, wenn du nur die kleine Wellenform willst.
-- **Wirf ihn weg** mit ×, dann kannst du ein paar Sekunden lang *Rückgängig* klicken, danach *Zurückholen* in der Menüleiste.
+- **Schließ die Karte** mit × oder Escape. Was noch keinen Text hat, bleibt als Aufnahme erhalten, egal wie kurz, und lässt sich später aus dem Menü oder dem Verlauf transkribieren. *Rückgängig* holt es sofort zurück.
 - **Verschieb die Karte** wohin du willst. Sie bleibt dort, wo du sie hingelegt hast, und verlässt nie den Bildschirm.
 - **Musik pausiert von selbst**, während du sprichst (Spotify, Apple Music, YouTube im Browser, alles, was das System als laufend meldet), und spielt weiter, wenn du fertig bist. Nur das, was lief, und nur das, was satz pausiert hat.
 
@@ -223,7 +223,7 @@ Die Zeiten wurden im Oktober 2026 von Deutschland aus über OpenRouter gemessen;
 - Dein Audio geht direkt von deinem Computer an den Anbieter, den du gewählt hast. Es gibt keinen satz-Server. Mit *Lokal* verlässt es deinen Computer nie.
 - Der Schlüssel liegt nur auf deinem Computer: auf dem Mac in `~/Library/Application Support/satz/keys`, nur für deinen Benutzer lesbar. satz zeigt ihn dir nach dem Sichern nie wieder an.
 - Ist *Text aufräumen* an, geht der Text (nie das Audio) mit deinem Wortschatz auch an das Modell, das du dafür gewählt hast; mit Apples Modell bleibt er auf deinem Mac.
-- Während du diktierst, liegt die Aufnahme auch auf deinem Computer, nur für deinen Benutzer lesbar (auf dem Mac in `~/Library/Application Support/satz/recordings`). Sie wird gelöscht, sobald der Text eingefügt ist oder du sie verwirfst. Eine Aufnahme, die nicht transkribiert werden konnte, bleibt, bis das gelingt oder du sie in den Papierkorb legst.
+- Während du diktierst, liegt die Aufnahme auch auf deinem Computer, nur für deinen Benutzer lesbar (auf dem Mac in `~/Library/Application Support/satz/recordings`). Sie wird gelöscht, sobald ihr Text eingefügt ist. Eine Aufnahme ohne Text bleibt, auch wenn du sie mit × schließt, bis sie transkribiert ist oder du sie in den Papierkorb legst (*Alle löschen* im Verlauf macht das für alle).
 - Der Verlauf bleibt auf deinem Computer. Ist die Datei auf dem Mac beschädigt, übernimmt satz lesbare Einträge und sichert das Original vor dem Überschreiben. *Leeren* und das Ausschalten des Verlaufs löschen auch diese Sicherungen.
 
 ## Fragen

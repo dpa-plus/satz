@@ -77,10 +77,14 @@ function row(entry: Entry): HTMLElement {
   return el('div', { className: 'entry' }, copy, swap, remove, icon)
 }
 
-/** Above what is done: this is what still needs the user. */
+/** How many recordings show before "Show all". */
+const FOLDED = 3
+let unfolded = false
+
+/** Above what is done: what still has no text. */
 function savedRecordings(recordings: NonNullable<Info['recordings']>): HTMLElement {
   const box = el('div', { className: 'box' })
-  for (const saved of recordings) {
+  for (const saved of unfolded ? recordings : recordings.slice(0, FOLDED)) {
     const transcribe = el('button', { className: 'accent compact', textContent: t('Transkribieren', 'Transcribe'), disabled: info.canTranscribe === false,
       title: info.canTranscribe === false ? t('Erst das laufende Diktat beenden', 'Finish the dictation under way first')
         : t('Noch einmal senden, an den Anbieter von jetzt', 'Send it again, to the provider in use now') })
@@ -93,7 +97,18 @@ function savedRecordings(recordings: NonNullable<Info['recordings']>): HTMLEleme
       el('div', { className: 'what' }, el('span', { className: 'title', textContent: saved.title }), el('span', { className: 'meta', textContent: saved.why })),
       show, trash, transcribe))
   }
-  return el('section', { className: 'saved-recordings' }, el('h2', { textContent: t('Noch nicht transkribiert', 'Not transcribed yet') }), box)
+  const head = el('div', { className: 'head' }, el('h2', { textContent: t('Noch nicht transkribiert', 'Not transcribed yet') }))
+  if (recordings.length > 1) {
+    const all = el('button', { className: 'link', textContent: t('Alle löschen', 'Delete all'), title: t('Alle in den Papierkorb legen', 'Move all to Trash') })
+    all.onclick = () => satz.invoke('recordings:trash-all')
+    head.append(all)
+  }
+  if (recordings.length > FOLDED) {
+    const fold = el('button', { className: 'link fold', textContent: unfolded ? t('Weniger zeigen', 'Show fewer') : t(`Alle ${recordings.length} zeigen`, `Show all ${recordings.length}`) })
+    fold.onclick = () => { unfolded = !unfolded; render() }
+    box.append(fold)
+  }
+  return el('section', { className: 'saved-recordings' }, head, box)
 }
 
 function render() {

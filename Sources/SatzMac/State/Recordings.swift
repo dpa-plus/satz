@@ -6,9 +6,10 @@ import SatzKit
 /// one on the card, written down while the user talks, and those that could
 /// not be transcribed, which the menu and the history offer again.
 ///
-/// A dictation leaves the disk when its text was delivered or the user threw
-/// it away. One that failed once stays until its text is out or the user
-/// deletes it by name: × on the card then only closes the card.
+/// A dictation leaves the disk when its text is out, or when the user throws
+/// it away with nothing in it left to write. Whatever has no text yet stays,
+/// however short: × and Escape only close the card, and deleting a recording
+/// is a button of its own.
 @MainActor
 @Observable
 final class Recordings {
@@ -32,6 +33,10 @@ final class Recordings {
 
     /// Not transcribed yet, newest first; never the one on the card.
     private(set) var saved: [RecordingStore.Saved] = []
+    /// Those that failed or were interrupted. The rest the user closed.
+    var waiting: [RecordingStore.Saved] { saved.filter { $0.draft.closed != true } }
+    /// The last one the user closed.
+    var lastClosed: RecordingStore.Saved? { saved.first { $0.draft.closed == true } }
 
     @ObservationIgnored private let store: RecordingStore?
     /// The one on the card.
@@ -41,6 +46,9 @@ final class Recordings {
     @ObservationIgnored private var base = RecordingStore.Draft(started: .now, app: nil)
     @ObservationIgnored private var written: [String: Int] = [:]
     @ObservationIgnored private var last: RecordingStore.Draft?
+    /// The one the card let go of last, for Undo: it goes on in its files.
+    @ObservationIgnored private var before: (id: UUID, isKept: Bool, base: RecordingStore.Draft, written: [String: Int])?
+    @ObservationIgnored private var openBase: RecordingStore.Draft?
 
     /// nil writes nothing, for fixtures.
     init(folder: URL?, saved: [RecordingStore.Saved] = []) {
@@ -115,6 +123,16 @@ final class Recordings {
         guard current != nil else { return }
         isKept = true
         base.failure = failure
+        base.closed = nil
+    }
+
+    /// The user closed it, or nothing was heard in it: it stays, as one that
+    /// waits for nobody. One that failed keeps saying why.
+    func close(because reason: String) {
+        guard current != nil, !isKept else { return }
+        openBase = base
+        base.failure = reason
+        base.closed = true
     }
 
     /// Whether everything said is safe on disk.
@@ -125,12 +143,30 @@ final class Recordings {
 
     /// The card lets go of it; what is on disk stays and joins the list.
     func release() {
-        guard current != nil else { return }
-        current = nil
+        guard let current else { return }
+        before = (current, isKept, openBase ?? base, written)
+        self.current = nil
+        openBase = nil
         isKept = false
         written = [:]
         last = nil
         refresh()
+    }
+
+    /// Undo, right after `release`: the same dictation, in the same files.
+    /// False for any other one.
+    func takeBack(_ id: UUID) -> Bool {
+        guard let before, before.id == id, let store else { return false }
+        release()
+        self.before = nil
+        current = id
+        isKept = before.isKept
+        base = before.base
+        written = before.written
+        saved.removeAll { $0.id == id }
+        // Moved to the Trash in between, or never whole: written once more.
+        if !store.isIntact(id) { rewrite() }
+        return true
     }
 
     /// The text is out, or the user threw it away.
@@ -138,6 +174,7 @@ final class Recordings {
         guard let current else { return }
         store?.remove(current)
         release()
+        before = nil
     }
 
     /// satz is quitting.
@@ -170,6 +207,11 @@ final class Recordings {
             Log.note("recording not moved to the Trash: \(error.localizedDescription)")
         }
         refresh()
+    }
+
+    /// The whole list, in one go.
+    func deleteAll() {
+        for recording in saved { delete(recording) }
     }
 
     func reveal(_ recording: RecordingStore.Saved) {

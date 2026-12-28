@@ -48,6 +48,11 @@ private final class Microphone: AudioSource, @unchecked Sendable {
     func finishSamples() async -> [Float]? { lock.withLock { defer { heard = [] }; return heard } }
     func cancel() { lock.withLock { heard = [] } }
 
+    /// The room, and nobody talking.
+    func hush(_ seconds: Double) {
+        lock.withLock { heard += [Float](repeating: 0.0001, count: Int(seconds * 16_000)) }
+    }
+
     /// A second is a second of a loud, changing tone.
     func speak(_ seconds: Double) {
         lock.withLock {
@@ -147,18 +152,18 @@ struct SavedRecordingTests {
         // This is what used to be the end of the first one.
         desk.microphones.last?.speak(1)
         desk.session.discard()
-        #expect(desk.session.phase == .discarded)
-        #expect(await eventually { await desk.onDisk().map(\.seconds) == [3] })
+        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [1, 3] })
+        #expect(desk.recordings.waiting.map(\.seconds) == [3])
 
         Desk.provider([(200, "Alles da.")])
-        desk.session.open(try #require(desk.recordings.saved.first))
+        desk.session.open(try #require(desk.recordings.waiting.first))
         #expect(await eventually { desk.session.plainText() == "Alles da." })
-        #expect(desk.session.phase == .paused && desk.recordings.saved.isEmpty)
+        #expect(desk.session.phase == .paused && desk.recordings.waiting.isEmpty)
         // Not gone before it is out.
-        #expect(await desk.onDisk().count == 1)
+        #expect(await desk.onDisk().count == 2)
         desk.session.press()
         #expect(await eventually { desk.delivered == ["Alles da."] })
-        #expect(await eventually { await desk.onDisk().isEmpty })
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [1] })
         #expect(RefusingProvider.requests == 1)
     }
 
@@ -240,21 +245,139 @@ struct SavedRecordingTests {
         desk.session.discard()
     }
 
-    @Test func whatTheUserThrowsAwayOrPastesDoesNotStayOnDisk() async {
+    @Test(arguments: [0.5, 3]) func closingTheCardKeepsWhatHasNoTextYetHoweverShort(seconds: Double) async throws {
         let desk = Desk()
         defer { desk.clear() }
-        Desk.provider([], otherwise: (200, "Fertig."))
-        await desk.talk(2)
-        #expect(await eventually { await desk.onDisk().count == 1 })
+        Desk.provider([(200, "Doch gebraucht.")])
+        await desk.talk(seconds)
         desk.session.discard()
-        #expect(await eventually { await desk.onDisk().isEmpty })
+        #expect(desk.session.phase == .saved)
+        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [seconds] })
+        // Kept, but nothing that waits for the user (the dot on the icon).
+        #expect(desk.recordings.waiting.isEmpty && desk.recordings.lastClosed != nil)
+        #expect(RefusingProvider.requests == 0, "not sent either")
+        desk.session.discard()
+        desk.session.open(try #require(desk.recordings.saved.first))
+        #expect(await eventually { desk.session.plainText() == "Doch gebraucht." })
+        desk.session.press()
+        #expect(await eventually { desk.delivered == ["Doch gebraucht."] })
+        #expect(await desk.onDisk().isEmpty)
+    }
+
+    @Test func undoGoesOnInTheSameFiles() async throws {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([(200, "Eins."), (200, "Eins und zwei.")])
+        await desk.talk(2)
+        desk.session.discard()
+        let id = try #require(await desk.onDisk().first?.id)
+        desk.session.undoDiscard()
+        #expect(await eventually { desk.session.plainText() == "Eins." })
+        #expect(desk.recordings.current == id && desk.recordings.saved.isEmpty)
+        desk.session.toggleMicrophone()
+        #expect(await eventually { desk.session.phase == .listening })
+        desk.microphones.last?.speak(1)
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [3] })
+        #expect(await desk.onDisk().first?.draft.closed == nil)
+        desk.session.press()
+        #expect(await eventually { desk.delivered == ["Eins und zwei."] })
+        #expect(await desk.onDisk().isEmpty)
+    }
+
+    @Test func undoAfterItsFilesWentToTheTrashWritesThemAgain() async throws {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([], otherwise: (200, "Eins."))
+        await desk.talk(2)
+        desk.session.discard()
+        let id = try #require(await desk.onDisk().first?.id)
+        try FileManager.default.removeItem(at: desk.folder.appendingPathComponent(id.uuidString))
+        desk.session.undoDiscard()
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [2] })
+        desk.session.discard()
+    }
+
+    @Test func undoAfterAFailureThatFailsAgainSaysSo() async {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([])
+        await desk.talk(2)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
+        desk.session.discard()
+        desk.session.undoDiscard()
+        #expect(desk.session.phase == .paused)
+        // It stayed "paused", as if nothing had been sent.
+        #expect(await eventually { desk.isFailed })
+        desk.session.discard()
+        #expect(await eventually { desk.recordings.waiting.count == 1 })
+    }
+
+    @Test func aTextTheUserDoesNotWantIsNotKeptAsARecording() async {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([(200, "Fertig.")])
+        await desk.talk(2)
+        desk.session.toggleMicrophone()
+        #expect(await eventually { desk.session.plainText() == "Fertig." })
+        desk.session.discard()
+        #expect(desk.session.phase == .discarded && desk.discarded.last?.preview == "Fertig.")
+        #expect(await desk.onDisk().isEmpty)
         // Undo still works, from memory, and it is written down again.
         desk.session.undoDiscard()
-        #expect(await eventually { desk.session.plainText() == "Fertig." })
         #expect(await eventually { await desk.onDisk().map(\.seconds) == [2] })
         desk.session.press()
         #expect(await eventually { desk.delivered == ["Fertig."] })
-        #expect(await eventually { await desk.onDisk().isEmpty })
+        #expect(await desk.onDisk().isEmpty)
+    }
+
+    @Test func whatSeemedSilentIsKeptAndSentWhenAskedForByName() async throws {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([(200, "Ganz leise.")])
+        await desk.talk(0)
+        desk.microphones.last?.hush(3)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
+        #expect(RefusingProvider.requests == 0)
+        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [3] })
+        #expect(desk.recordings.waiting.isEmpty)
+        desk.session.discard()
+        desk.session.open(try #require(desk.recordings.saved.first))
+        #expect(await eventually { desk.session.plainText() == "Ganz leise." })
+        desk.session.press()
+        #expect(await eventually { desk.delivered == ["Ganz leise."] })
+    }
+
+    @Test func silenceAskedForByNameSaysNothingHeardAndStays() async throws {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([], otherwise: (200, ""))
+        await desk.talk(0)
+        desk.microphones.last?.hush(3)
+        desk.session.discard()
+        #expect(await eventually { desk.recordings.saved.count == 1 })
+        desk.session.open(try #require(desk.recordings.saved.first))
+        // Not an empty card that says "Paused".
+        #expect(await eventually { desk.isFailed })
+        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [3] })
+    }
+
+    @Test func theShortcutHitByMistakeLeavesNothing() async {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([])
+        await desk.talk(0)
+        desk.microphones.last?.hush(1)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
+        #expect(await desk.onDisk().isEmpty)
+        desk.session.press()
+        #expect(await eventually { desk.session.phase == .listening })
+        desk.microphones.last?.hush(1)
+        desk.session.discard()
+        #expect(desk.session.phase == .discarded)
+        #expect(await desk.onDisk().isEmpty)
     }
 
     @Test func theNextDictationAskedForWhileThisOneFailsStillStarts() async {

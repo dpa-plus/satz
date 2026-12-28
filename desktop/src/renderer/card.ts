@@ -132,6 +132,8 @@ function render() {
     undo.dataset.action = 'undo'; middle.append(undo)
   } else if (k === 'saved') {
     label(words('Aufnahme gesichert', 'Recording saved'))
+    const undo = document.createElement('button'); undo.className = 'action'; undo.textContent = words('Rückgängig', 'Undo')
+    undo.dataset.action = 'undo'; middle.append(undo)
   } else if (k === 'clipboard') {
     label(words('Auf der Zwischenablage · Strg+V', 'On the clipboard · Ctrl+V'))
   } else if (k === 'notCleaned') {

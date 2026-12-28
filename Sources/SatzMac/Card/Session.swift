@@ -34,8 +34,8 @@ final class Session {
         case failed(String, canRetry: Bool)
         /// Just thrown away; "Rückgängig" is offered for a few seconds.
         case discarded
-        /// Closed without its text: the recording is on disk, and the menu
-        /// and the history offer it again.
+        /// Closed before there was a text: the recording is on disk, and the
+        /// menu and the history offer it again. "Rückgängig" for a moment.
         case saved
         /// Pasting was not possible, so the text waits on the clipboard.
         case clipboard
@@ -156,6 +156,8 @@ final class Session {
     @ObservationIgnored private let discarded: Discarded
     @ObservationIgnored private let recordings: Recordings?
     @ObservationIgnored private var writingDown: Task<Void, Never>?
+    /// What Undo brings back while the card says "Aufnahme gesichert".
+    @ObservationIgnored private var justSaved: (snapshot: Discarded.Snapshot, id: UUID)?
 
     @ObservationIgnored private var segments: [Int: Segment] = [:]
     @ObservationIgnored private var activeID: Int?
@@ -298,7 +300,9 @@ final class Session {
         }
     }
 
-    /// The × button and Escape. Recoverable: see `undoDiscard` and `restore`.
+    /// The × button and Escape. What has no text yet is kept as a recording,
+    /// whatever its length; a text the user does not want is recoverable for a
+    /// while: see `undoDiscard` and `restore`.
     func discard() {
         switch phase {
         case .idle: return
@@ -306,18 +310,6 @@ final class Session {
             close()
             return
         default: break
-        }
-        // One that could not be transcribed is not thrown away by closing the
-        // card. It went where every discarded one goes, into memory and until
-        // the next one: half an hour of talking was lost that way.
-        if recordings?.isKept == true, isOnDisk() {
-            Log.note("closed while \(phase), the recording is kept")
-            stopEverything()
-            reset()
-            recordings?.release()
-            phase = .saved
-            closeLater(after: .seconds(5))
-            return
         }
         // What was said is kept too, also the part still in the microphone:
         // while listening, everything since the last pause is only there.
@@ -339,6 +331,23 @@ final class Session {
             origin: origin,
             preview: plainText()
         )
+        // Closing the card does not throw away what has no text yet. It went
+        // into memory, until the next one: half an hour of talking was lost
+        // that way, to a provider that refused it or to one Escape too many.
+        let isUnwritten = kept.values.contains { $0.audio.count > $0.transcribed } && !Self.isSlip(kept.values.map(\.audio))
+        if let recordings, let id = recordings.current, recordings.isKept || isUnwritten {
+            recordings.close(because: de("Verworfen", en: "Discarded"))
+            if isOnDisk() {
+                Log.note("closed while \(phase), the recording is kept")
+                stopEverything()
+                reset()
+                recordings.release()
+                justSaved = (snapshot, id)
+                phase = .saved
+                closeLater(after: .seconds(5))
+                return
+            }
+        }
         Log.note("discarded while \(phase)")
         stopEverything()
         reset()
@@ -355,8 +364,16 @@ final class Session {
         closeLater(after: .seconds(5))
     }
 
-    /// "Rückgängig", while the card still says "Verworfen".
+    /// The shortcut hit by mistake: under two seconds, and nothing said.
+    private static func isSlip(_ audio: [[Float]]) -> Bool {
+        audio.map(\.count).reduce(0, +) < 2 * 16_000 && !audio.contains { SpeechGate.hasSpeech($0) }
+    }
+
+    /// "Rückgängig", while the card still says "Verworfen" or "Aufnahme gesichert".
     func undoDiscard() {
+        if phase == .saved, let (snapshot, id) = justSaved {
+            return restore(snapshot, keepingOrigin: true, saved: id)
+        }
         guard phase == .discarded, let snapshot = discarded.take() else { return }
         restore(snapshot, keepingOrigin: true)
     }
@@ -370,8 +387,10 @@ final class Session {
     /// Brings a discarded dictation back, paused, from the card or the menu.
     /// - Parameter keepingOrigin: the card's own Undo goes back to where it
     ///   was started; "Zurückholen" from the menu pastes where the user is now.
-    /// - Parameter recording: the saved one the snapshot was made from.
-    func restore(_ snapshot: Discarded.Snapshot, keepingOrigin: Bool = false, recording: Recordings.Loaded? = nil) {
+    /// - Parameters:
+    ///   - saved: the recording the card has just let go of, for Undo.
+    ///   - recording: the one from the list the snapshot was made from.
+    func restore(_ snapshot: Discarded.Snapshot, keepingOrigin: Bool = false, saved: UUID? = nil, recording: Recordings.Loaded? = nil) {
         guard canRestore else { return }
         closingLater?.cancel()
         stopEverything()
@@ -394,7 +413,12 @@ final class Session {
         if let activeID, markerRange(activeID) == nil {
             self.activeID = newSegment(at: text.length)
         }
-        if let recording { recordings?.resume(recording) } else { recordings?.begin(app: origin?.localizedName) }
+        cameFromDisk = recording != nil
+        if let recording {
+            recordings?.resume(recording)
+        } else if saved.map({ recordings?.takeBack($0) == true }) != true {
+            recordings?.begin(app: origin?.localizedName)
+        }
         phase = .paused
         onOpen()
         breathe()
@@ -403,6 +427,7 @@ final class Session {
         for (id, segment) in segments where segment.audio.count > segment.transcribed {
             send(id)
         }
+        watchRestored()
     }
 
     /// A recording from the list, back on the card and on its way to the
@@ -414,15 +439,22 @@ final class Session {
             guard let loaded = await recordings.load(saved), canRestore else { return }
             Log.note(String(format: "saved recording opened, %.1f s", saved.seconds))
             restore(Self.snapshot(of: loaded), recording: loaded)
-            cameFromDisk = true
-            let token = sessionToken
+        }
+    }
+
+    /// Says how it went once everything a restored card sent is back. Nobody
+    /// has pressed anything, so nothing else would: a second failure looked
+    /// like a pause.
+    private func watchRestored() {
+        let token = sessionToken
+        Task {
             while let next = sends.values.first {
                 await next.value
                 guard token == sessionToken else { return }
             }
-            // Nobody pressed anything yet, so nothing else would say it.
-            guard phase == .paused, let failure = segments.values.compactMap(\.failure).first else { return }
-            fail(failure)
+            guard token == sessionToken, phase == .paused, stopping.isEmpty else { return }
+            if let failure = segments.values.compactMap(\.failure).first { return fail(failure) }
+            if cameFromDisk, !hasRealText { nothingHeard() }
         }
     }
 
@@ -441,7 +473,10 @@ final class Session {
         for saved in loaded.draft.segments {
             let audio = loaded.audio[saved.id] ?? []
             let take = saved.file.split(separator: "-").last.flatMap { Int($0.dropLast(4)) } ?? 0
-            segments[saved.id] = Segment(audio: audio, transcribed: min(saved.transcribed, audio.count), take: take)
+            // "Nothing heard" counts as written, and is what the user wants
+            // tried again.
+            let hasText = loaded.draft.runs.contains { $0.segment == saved.id }
+            segments[saved.id] = Segment(audio: audio, transcribed: hasText ? min(saved.transcribed, audio.count) : 0, take: take)
         }
         // A spot nothing was said into yet has no file, but the next words go
         // there: without its recording they would be dropped.
@@ -742,6 +777,25 @@ final class Session {
         saveToDisk()
     }
 
+    /// The recording stays all the same: the level that counts as speech may
+    /// be wrong about a quiet microphone. Asked for again from the list, it is
+    /// sent whatever its level.
+    private func nothingHeard() {
+        let audio = segments.values.map(\.audio)
+        let heard = de("Nichts gehört", en: "Nothing heard")
+        Log.note(String(format: "nothing heard in %.1f s of audio", Double(audio.map(\.count).reduce(0, +)) / 16_000))
+        if Self.isSlip(audio), recordings?.isKept != true {
+            recordings?.forget()
+        } else {
+            recordings?.close(because: heard)
+            saveToDisk()
+            recordings?.release()
+        }
+        reset()
+        phase = .failed(heard, canRetry: false)
+        closeLater(after: .seconds(3))
+    }
+
     /// Pastes `output`, the cleaned text or the original. `cleanup` is nil
     /// while cleanup is off.
     private func deliver(_ output: String, original: String? = nil, cleanup: CleanupResult? = nil) {
@@ -756,14 +810,7 @@ final class Session {
         }
         guard !output.isEmpty else {
             let startNext = startWhenDone
-            let seconds = Double(segments.values.map(\.audio.count).reduce(0, +)) / 16_000
-            Log.note(String(format: "nothing heard in %.1f s of audio", seconds))
-            // A minute or more was meant to be something: the level that
-            // counts as speech may be wrong about a quiet microphone.
-            if seconds >= 60 { recordings?.release() } else { recordings?.forget() }
-            reset()
-            phase = .failed(de("Nichts gehört", en: "Nothing heard"), canRetry: false)
-            closeLater(after: .seconds(3))
+            nothingHeard()
             if startNext { begin() }
             return
         }
@@ -896,6 +943,8 @@ final class Session {
         let audio = segment.audio
         let covered = audio.count
         let heard = segment.heard
+        // One the user asks for by name goes out even if it seems silent.
+        let isAskedFor = cameFromDisk
         let settings = preferences.transcriberSettings
         let rules = preferences.activeReplacements
         let provider = preferences.provider
@@ -919,7 +968,7 @@ final class Session {
                 // Silence is not uploaded: Whisper-class models make up an
                 // answer for it ("Vielen Dank."), and the room's sound is
                 // nobody else's business. The local models do the same.
-                let threshold = await Task.detached { SpeechGate.threshold(for: audio) }.value
+                let threshold = await Task.detached { SpeechGate.threshold(for: audio) ?? (isAskedFor ? 0 : nil) }.value
                 if let threshold {
                     do {
                         result = .success(try await Transcriber(settings: settings).transcribe(
@@ -1324,6 +1373,7 @@ final class Session {
         transcriptionFailed = false
         microphoneLost = false
         cameFromDisk = false
+        justSaved = nil
         edit { text.setAttributedString(NSAttributedString()) }
         segments = [:]
         activeID = nil

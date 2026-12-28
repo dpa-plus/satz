@@ -198,22 +198,14 @@ private struct Strip: View {
             if wide { Spacer(minLength: 0) }
         case .discarded:
             label(de("Verworfen", en: "Discarded"))
-            Button(action: session.undoDiscard) {
-                // One line at its own width: the pill takes what its parts ask
-                // for, and "Rückgängig" was handed less than that (it broke as
-                // "Rückgängi" and "g"). The word gives way to nothing; the label
-                // before it is the one that may be cut short.
-                Text(de("Rückgängig", en: "Undo")).underline().lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(.plain)
-            .font(Typography.text(13, .semibold))
-            .foregroundStyle(theme.accent)
+            undo
             Spacer(minLength: 4)
         case .saved:
             Image(systemName: "waveform")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(theme.accent)
             label(de("Aufnahme gesichert", en: "Recording saved"))
+            undo
             Spacer(minLength: 4)
         case .unconfirmed:
             label(de("Einfügen prüfen", en: "Check paste"))
@@ -240,6 +232,19 @@ private struct Strip: View {
             label(de("Nicht aufgeräumt", en: "Not cleaned up"))
             Spacer(minLength: 4)
         }
+    }
+
+    private var undo: some View {
+        Button(action: session.undoDiscard) {
+            // One line at its own width: the pill takes what its parts ask
+            // for, and "Rückgängig" was handed less than that (it broke as
+            // "Rückgängi" and "g"). The word gives way to nothing; the label
+            // before it is the one that may be cut short.
+            Text(de("Rückgängig", en: "Undo")).underline().lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .font(Typography.text(13, .semibold))
+        .foregroundStyle(theme.accent)
     }
 
     /// How far a long recording is, which goes out in pieces, in its own words.

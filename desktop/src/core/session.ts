@@ -29,7 +29,7 @@ export type Phase =
   /** `canRestore`: the text is kept as a snapshot and the card can bring it back (a delivery that threw). */
   | { kind: 'failed'; message: string; canRetry: boolean; canRestore?: boolean }
   | { kind: 'discarded' }
-  /** Closed without its text: the recording is on disk, and the tray and the history offer it again. */
+  /** Closed before there was a text: the recording is on disk, and the tray and the history offer it again. Undo for a moment. */
   | { kind: 'saved' }
   | { kind: 'clipboard' }
   /** Pasted as it was said: the cleanup failed (the reason is in the history and the log). */
@@ -64,6 +64,8 @@ export interface Draft {
   nextID: number
   /** Why there is no text yet, in the words the card used. */
   failure?: string
+  /** The user closed it before there was a text: kept like the others, but nothing that waits for them. */
+  closed?: boolean
 }
 export interface SavedRecording { id: string; draft: Draft; seconds: number }
 export interface LoadedRecording { id: string; draft: Draft; audio: Map<number, Float32Array> }
@@ -79,7 +81,9 @@ export interface RecordingPiece {
 /** The dictations whose text is not out yet, as files (main/recordings.ts). */
 export interface Recordings {
   readonly isWriting: boolean
-  /** The one on the card failed once, or came from the list: × only closes the card. */
+  /** The one on the card. */
+  readonly currentID: string | null
+  /** The one on the card failed once, or came from the list: it stays until its text is out. */
   readonly isKept: boolean
   readonly isSafe: boolean
   begin(): void
@@ -87,7 +91,9 @@ export interface Recordings {
   write(pieces: RecordingPiece[], runs: Run[], activeID: number | null, nextID: number): void
   rewrite(): void
   keep(failure: string): void
+  close(reason: string): void
   release(): void
+  takeBack(id: string): boolean
   forget(): void
   handOver(): { id: string | null; delivered(): void; failed(): void }
   load(id: string): LoadedRecording | null
@@ -215,6 +221,8 @@ export class Session {
   private transcriptionFailed = false
   /** The card was opened for a saved recording. */
   private cameFromDisk = false
+  /** What Undo brings back while the card says "Aufnahme gesichert". */
+  private justSaved: { snapshot: Snapshot; id: string } | null = null
   /** Pieces of long recordings that are back, and how many there are. */
   private pieces = new Map<number, { done: number; of: number }>()
   private writeTimer: ReturnType<typeof setInterval> | null = null
@@ -331,25 +339,15 @@ export class Session {
     else if (this.phase.kind === 'paused') this.resume()
   }
 
-  /** × and Escape. Recoverable: see undoDiscard and restore. */
+  /**
+   * × and Escape. What has no text yet is kept as a recording, whatever its
+   * length; a text the user does not want is recoverable for a while: see
+   * undoDiscard and restore.
+   */
   discard() {
     const p = this.phase.kind
     if (p === 'idle') return
     if (p === 'discarded' || p === 'saved' || p === 'clipboard' || p === 'notCleaned') return this.close()
-    // One that could not be transcribed is not thrown away by closing the
-    // card. It went where every discarded one goes, into memory and until the
-    // next one: half an hour of talking was lost that way.
-    if (this.deps.recordings?.isKept && this.isOnDisk()) {
-      this.log(`closed while ${p}, the recording is kept`)
-      this.stopEverything()
-      this.reset()
-      this.deps.recordings.release()
-      this.phase = { kind: 'saved' }
-      this.changed()
-      this.closeLater(5000)
-      return
-    }
-    this.log(`discarded while ${p}`)
     // What was said is kept too, also the part still in the microphone.
     const kept = new Map<number, Segment>()
     for (const [id, s] of this.segments) kept.set(id, { audio: s.audio, transcribed: s.transcribed, take: s.take, heard: s.heard })
@@ -360,6 +358,26 @@ export class Session {
       if (segment) segment.audio = concat(segment.audio, piece.source.samples(piece.start, piece.end ?? piece.source.sampleCount))
     }
     const snapshot: Snapshot = { doc: this.doc.clone(), segments: kept, activeID: this.activeID, nextID: this.nextID, preview: this.doc.plain() }
+    // Closing the card does not throw away what has no text yet. It went into
+    // memory, until the next one: half an hour of talking was lost that way,
+    // to a provider that refused it or to one Escape too many.
+    const recordings = this.deps.recordings, id = recordings?.currentID
+    const isUnwritten = [...kept.values()].some(s => s.audio.length > s.transcribed) && !this.isSlip([...kept.values()].map(s => s.audio))
+    if (recordings && id && (recordings.isKept || isUnwritten)) {
+      recordings.close(de('Verworfen', 'Discarded'))
+      if (this.isOnDisk()) {
+        this.log(`closed while ${p}, the recording is kept`)
+        this.stopEverything()
+        this.reset()
+        recordings.release()
+        this.justSaved = { snapshot, id }
+        this.phase = { kind: 'saved' }
+        this.changed()
+        this.closeLater(5000)
+        return
+      }
+    }
+    this.log(`discarded while ${p}`)
     this.stopEverything()
     this.reset()
     // What could not be saved whole is still better than nothing.
@@ -373,8 +391,17 @@ export class Session {
     this.closeLater(5000)
   }
 
-  /** "Rückgängig", while the card says "Verworfen". */
+  /** The shortcut hit by mistake: under two seconds, and nothing said. */
+  private isSlip(audio: Float32Array[]) {
+    return audio.reduce((n, a) => n + a.length, 0) < 2 * this.rate && !audio.some(a => this.hears(a))
+  }
+
+  /** "Rückgängig", while the card says "Verworfen" or "Aufnahme gesichert". */
   undoDiscard() {
+    if (this.phase.kind === 'saved' && this.justSaved) {
+      const { snapshot, id } = this.justSaved
+      return this.restore(snapshot, undefined, id)
+    }
     if (this.phase.kind !== 'discarded' || !this.discarded) return
     this.restore(this.takeDiscarded())
   }
@@ -412,7 +439,9 @@ export class Session {
     const segments = new Map<number, Segment>()
     for (const saved of draft.segments) {
       const audio = loaded.audio.get(saved.id) ?? new Float32Array(0)
-      segments.set(saved.id, { audio, transcribed: Math.min(Number(saved.transcribed) || 0, audio.length), take: Number(/-(\d+)\.wav$/.exec(saved.file)?.[1] ?? 0), heard: new HeardPieces() })
+      // "Nothing heard" counts as written, and is what the user wants tried again.
+      const hasText = draft.runs.some(run => run.seg === saved.id)
+      segments.set(saved.id, { audio, transcribed: hasText ? Math.min(Number(saved.transcribed) || 0, audio.length) : 0, take: Number(/-(\d+)\.wav$/.exec(saved.file)?.[1] ?? 0), heard: new HeardPieces() })
     }
     // A spot nothing was said into yet has no file, but the next words go
     // there: without its recording they would be dropped.
@@ -421,17 +450,29 @@ export class Session {
     this.log(`saved recording opened, ${(draft.segments.reduce((n, s) => n + (loaded.audio.get(s.id)?.length ?? 0), 0) / this.rate).toFixed(1)} s`)
     this.onBegin()
     this.restore({ doc, segments, activeID: draft.activeID, nextID: Math.max(draft.nextID, 1, ...[...segments.keys()].map(key => key + 1)), preview: doc.plain() }, loaded)
+    await this.restored
+  }
+
+  /** Settled once everything a restored card sent is back. */
+  private restored: Promise<void> = Promise.resolve()
+
+  /** Says how it went then. Nobody has pressed anything, so nothing else would: a second failure looked like a pause. */
+  private async watchRestored() {
     const token = this.sessionToken
     while (this.sends.size > 0) {
       await [...this.sends.values()][0].promise
       if (token !== this.sessionToken) return
     }
-    // Nobody pressed anything yet, so nothing else would say it.
-    if (token === this.sessionToken && this.phase.kind === 'paused' && [...this.segments.values()].some(s => s.failure)) this.fail()
+    if (this.phase.kind !== 'paused' || this.stopping.length > 0) return
+    if ([...this.segments.values()].some(s => s.failure)) this.fail()
+    else if (this.cameFromDisk && !this.hasRealText) this.nothingHeard()
   }
 
-  /** @param recording the saved one the snapshot was made from. */
-  restore(snapshot: Snapshot, recording?: LoadedRecording) {
+  /**
+   * @param recording the one from the list the snapshot was made from.
+   * @param saved the one the card has just let go of, for Undo.
+   */
+  restore(snapshot: Snapshot, recording?: LoadedRecording, saved?: string) {
     if (!this.canRestore) return
     this.generation++
     this.cancelClose()
@@ -443,7 +484,7 @@ export class Session {
     this.nextID = snapshot.nextID
     if (this.activeID && !this.doc.rangeOf('mark', this.activeID)) this.activeID = this.newSegment(this.doc.length)
     if (recording) this.deps.recordings?.resume(recording)
-    else this.deps.recordings?.begin()
+    else if (!saved || !this.deps.recordings?.takeBack(saved)) this.deps.recordings?.begin()
     this.cameFromDisk = recording !== undefined
     this.phase = { kind: 'paused' }
     this.onOpen()
@@ -453,6 +494,7 @@ export class Session {
     this.changed()
     // Anything that was on its way when it was thrown away goes again.
     for (const [id, s] of this.segments) if (s.audio.length > s.transcribed) this.send(id)
+    this.restored = this.watchRestored()
   }
 
   /** "Nochmal" after a failure. */
@@ -715,6 +757,27 @@ export class Session {
   }
 
   /**
+   * The recording stays all the same: the level that counts as speech may be
+   * wrong about a quiet microphone. Asked for again from the list, it is sent
+   * whatever its level.
+   */
+  private nothingHeard() {
+    const audio = [...this.segments.values()].map(s => s.audio), recordings = this.deps.recordings
+    const heard = de('Nichts gehört', 'Nothing heard')
+    this.log(`nothing heard in ${(audio.reduce((n, a) => n + a.length, 0) / this.rate).toFixed(1)} s of audio`)
+    if (this.isSlip(audio) && !recordings?.isKept) recordings?.forget()
+    else {
+      recordings?.close(heard)
+      this.saveToDisk()
+      recordings?.release()
+    }
+    this.reset()
+    this.phase = { kind: 'failed', message: heard, canRetry: false }
+    this.changed()
+    this.closeLater(3000)
+  }
+
+  /**
    * The text through the cleanup model, while the card says "Räumt auf".
    * The card behaves as while writing: × throws it away (and keeps the text
    * restorable), the shortcut queues the next dictation.
@@ -742,16 +805,7 @@ export class Session {
   private async deliverText(output: string, cleaned: { text: string; cleanup: CleanupOutcome } | null) {
     const generation = this.generation
     if (output === '') {
-      const seconds = [...this.segments.values()].reduce((sum, s) => sum + s.audio.length, 0) / this.rate
-      this.log(`nothing heard in ${seconds.toFixed(1)} s of audio`)
-      // A minute or more was meant to be something: the level that counts as
-      // speech may be wrong about a quiet microphone.
-      if (seconds >= 60) this.deps.recordings?.release()
-      else this.deps.recordings?.forget()
-      this.reset()
-      this.phase = { kind: 'failed', message: de('Nichts gehört', 'Nothing heard'), canRetry: false }
-      this.changed()
-      this.closeLater(3000)
+      this.nothingHeard()
       return
     }
     // Kept until it is out: a clipboard that refused the text lost the dictation.
@@ -825,7 +879,8 @@ export class Session {
     // ("Vielen Dank."), and the room's sound is nobody else's business. It
     // counts as sent and said nothing, so a dictation of only silence ends in
     // "Nichts gehört" without a request.
-    if (!this.hears(segment.audio)) {
+    // One the user asks for by name from the list goes out all the same.
+    if (!this.cameFromDisk && !this.hears(segment.audio)) {
       this.log(`no speech in ${(segment.audio.length / this.rate).toFixed(1)} s of audio, not sent`)
       segment.failure = undefined
       segment.futile = undefined
@@ -1080,6 +1135,7 @@ export class Session {
     this.startWhenDone = false
     this.transcriptionFailed = false
     this.cameFromDisk = false
+    this.justSaved = null
     this.doc.clear()
     this.segments.clear()
     this.activeID = null
