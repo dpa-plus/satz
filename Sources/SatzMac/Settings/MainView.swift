@@ -13,6 +13,10 @@ struct MainView: View {
     let models: ModelStore
     let cleanups: CleanupStore
     var updates: UpdateState? = nil
+    var recordings: Recordings? = nil
+    /// Whether a saved recording can come onto the card now, and doing it.
+    var canOpen: () -> Bool = { true }
+    var open: (RecordingStore.Saved) -> Void = { _ in }
 
     @Environment(\.theme) private var theme
 
@@ -40,7 +44,7 @@ struct MainView: View {
 
             switch navigation.page {
             case .history:
-                HistoryView(history: history, preferences: preferences)
+                HistoryView(history: history, preferences: preferences, recordings: recordings, canOpen: canOpen(), open: open)
                     .id(preferences.lookKey)
             case .settings:
                 SettingsView(preferences: preferences, setup: setup, shortcut: shortcut,

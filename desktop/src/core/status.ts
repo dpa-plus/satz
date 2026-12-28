@@ -81,3 +81,17 @@ export function diagnosticsLines(d: Diagnostics, language: Language): { text: st
     'Windows does not start satz at login: it is switched off in Windows Settings under Apps › Startup. Switch it on there, or switch “Start at login” off and on again here.') })
   return lines
 }
+
+/** "31 min · 14:05", with the day when it was not today, for a recording that has no text yet. */
+export function savedTitle(saved: { seconds: number; draft: { started: string } }, language: 'de' | 'en', now = new Date()): string {
+  const length = saved.seconds < 60 ? `${Math.max(1, Math.round(saved.seconds))} s` : `${Math.round(saved.seconds / 60)} min`
+  const started = new Date(saved.draft.started)
+  const when = started.toDateString() === now.toDateString()
+    ? started.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })
+    : started.toLocaleString(language, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  return `${length} · ${when}`
+}
+
+/** Why there is no text; satz quit in the middle of it when nothing failed. */
+export const savedWhy = (saved: { draft: { failure?: string } }, language: 'de' | 'en') =>
+  saved.draft.failure ?? (language === 'de' ? 'Unterbrochen' : 'Interrupted')

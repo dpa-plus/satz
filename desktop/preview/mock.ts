@@ -25,6 +25,7 @@
 // "Ausprobieren" answers after a second, Custom's tries are thrown out by the guard.
 // Updates: `&update=newer`, `&update=current`, or `&update=offline` is deterministic
 // and never requests the live CDN. `&update=checking` holds a manual check open.
+// `&saved=1` recordings that have no text yet, above the history; `&saved=busy` while a dictation is under way.
 import { germanErrors, localModelIds, type Speed } from '../src/core/localModels'
 import { models as shipped } from '../src/core/models'
 import { standardReplacements } from '../src/core/replacements'
@@ -56,6 +57,10 @@ let history = [
   { id: 'c', text: 'Bitte schick mir die Unterlagen bis Freitag.', date: new Date(Date.now() - 3 * hour).toISOString(), pasted: false },
   { id: 'd', text: "The test is red, please don't merge yet.", date: new Date(Date.now() - 26 * hour).toISOString(), pasted: true },
 ]
+let recordings = query.has('saved') ? [
+  { id: 'r1', title: '31 min · 14:05', why: language === 'de' ? 'Zeitüberschreitung' : 'Timed out', text: '' },
+  { id: 'r2', title: language === 'de' ? '42 s · 27. Dez., 09:12' : '42 s · Dec 27, 9:12 AM', why: language === 'de' ? 'Unterbrochen' : 'Interrupted', text: 'Bitte schick mir die Unterlagen bis Freitag.' },
+] : []
 const keys: Record<Provider, boolean> = { openrouter: true, openai: false, groq: false, microsoft: false, google: false, custom: false, local: false }
 for (const name of (query.get('key') ?? '').split(',')) if (name in keys) keys[name as Provider] = true
 const isProvider = (value: unknown): value is Provider => typeof value === 'string' && value in shipped
@@ -184,7 +189,9 @@ window.confirm = (message?: string) => { calls.push(['confirm', message]); retur
       case 'cleanup:cancel-try': if (tryTimer) clearTimeout(tryTimer); tryDone?.({ outcome: 'ok', rejected: false, cancelled: true }); tryDone = null; return
       case 'settings:clear-history': history = []; emit('history:changed'); return
       case 'settings:start-at-login': return args[0]
-      case 'history:get': return { entries: history, limit: prefs.historyLimit, language: prefs.language }
+      case 'history:get': return { entries: history, limit: prefs.historyLimit, language: prefs.language, recordings, canTranscribe: query.get('saved') !== 'busy' }
+      case 'recordings:transcribe': case 'recordings:trash': recordings = recordings.filter(r => r.id !== args[0]); emit('history:changed'); return
+      case 'recordings:show': return
       case 'history:remove': history = history.filter(entry => entry.id !== args[0]); emit('history:changed'); return
       case 'history:copy': return
       case 'history:set-limit': prefs.historyLimit = args[0] as number; history = prefs.historyLimit === 0 ? [] : history.slice(0, prefs.historyLimit); emit('history:changed'); return

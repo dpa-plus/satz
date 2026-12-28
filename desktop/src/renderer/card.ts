@@ -19,6 +19,10 @@ interface State {
   canEdit: boolean
   editingSession: number
   editAcknowledged: number
+  /** "2/4" while a long recording is on its way in pieces. */
+  progress: string | null
+  /** Paused, with the text of a saved recording on its way. */
+  writingSaved: boolean
 }
 
 const $ = (id: string) => document.getElementById(id)!
@@ -44,11 +48,11 @@ function render() {
   if (!state) return
   const { phase } = state
   const k = phase.kind
-  const canHoldText = !['idle', 'discarded', 'clipboard', 'notCleaned'].includes(k)
+  const canHoldText = !['idle', 'discarded', 'saved', 'clipboard', 'notCleaned'].includes(k)
   const showsText = state.showsText && (state.hasRealText || state.canEdit) && canHoldText
   // Paused because the microphone went away: a status to read, not a wave.
   const lost = k === 'paused' && phase.lost === true
-  const statusOnly = !showsText && (lost || !['idle', 'starting', 'listening', 'paused'].includes(k))
+  const statusOnly = !showsText && (lost || state.writingSaved || !['idle', 'starting', 'listening', 'paused'].includes(k))
 
   // For screen readers: the language the card speaks.
   document.documentElement.lang = state.language
@@ -95,6 +99,11 @@ function render() {
     // Recorded so far is kept; Weitersprechen opens the microphone there is now.
     const warning = document.createElement('span'); warning.className = 'warning'; warning.innerHTML = icons.warning
     middle.append(warning); label(words('Mikrofon getrennt', 'Microphone lost'))
+  } else if (k === 'finishing' || state.writingSaved) {
+    const dots = document.createElement('div'); dots.className = 'dots'; dots.innerHTML = '<i></i><i></i><i></i>'
+    const word = phase.cleaning ? words('Räumt auf', 'Cleaning up') : words('Schreibt', 'Writing')
+    // Half an hour goes out in pieces and takes a minute or two.
+    middle.append(dots); label(state.progress ? `${word} ${state.progress}` : word)
   } else if (['idle', 'starting', 'listening', 'paused'].includes(k)) {
     if (k === 'paused') label(words('Pausiert', 'Paused'))
     const wave = document.createElement('div')
@@ -106,9 +115,6 @@ function render() {
       wave.append(bar)
     }
     middle.append(wave)
-  } else if (k === 'finishing') {
-    const dots = document.createElement('div'); dots.className = 'dots'; dots.innerHTML = '<i></i><i></i><i></i>'
-    middle.append(dots); label(phase.cleaning ? words('Räumt auf', 'Cleaning up') : words('Schreibt', 'Writing'))
   } else if (k === 'failed') {
     label(phase.message ?? '')
     if (phase.canRetry) {
@@ -124,6 +130,8 @@ function render() {
     label(words('Verworfen', 'Discarded'))
     const undo = document.createElement('button'); undo.className = 'action'; undo.textContent = words('Rückgängig', 'Undo')
     undo.dataset.action = 'undo'; middle.append(undo)
+  } else if (k === 'saved') {
+    label(words('Aufnahme gesichert', 'Recording saved'))
   } else if (k === 'clipboard') {
     label(words('Auf der Zwischenablage · Strg+V', 'On the clipboard · Ctrl+V'))
   } else if (k === 'notCleaned') {

@@ -8,6 +8,9 @@ import SwiftUI
 struct HistoryView: View {
     let history: History
     let preferences: Preferences
+    var recordings: Recordings? = nil
+    var canOpen = true
+    var open: (RecordingStore.Saved) -> Void = { _ in }
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
@@ -16,13 +19,16 @@ struct HistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HistoryStorageWarning(history: history)
+            if let recordings, !recordings.saved.isEmpty {
+                SavedRecordings(recordings: recordings, shown: 4, canOpen: canOpen, open: open)
+            }
             if !history.entries.isEmpty { search }
 
             if history.limit == 0 && history.entries.isEmpty {
                 quiet(de("Der Verlauf ist aus. In den Einstellungen lässt er sich wieder einschalten.",
                          en: "History is off. It can be switched back on in Settings."))
             } else if history.entries.isEmpty {
-                if history.storageWarningTitle == nil { EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode) }
+                if history.storageWarningTitle == nil, recordings?.saved.isEmpty != false { EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode) }
             } else if shown.isEmpty {
                 quiet(de("Nichts gefunden für „\(query)“.", en: "Nothing found for “\(query)”."))
             } else if isSnapshot {

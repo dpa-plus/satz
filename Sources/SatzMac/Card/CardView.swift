@@ -89,7 +89,7 @@ struct CardView: View {
     private var width: CGFloat? {
         if showsText { return Self.width }
         // Said in words, like the other notices: the pill was too narrow for them.
-        if session.phase == .paused, session.microphoneLost { return nil }
+        if session.phase == .paused, session.microphoneLost || session.isWritingSaved { return nil }
         switch session.phase {
         case .paused: return Self.pausedPillWidth
         case .idle, .starting, .listening: return Self.pillWidth
@@ -101,7 +101,7 @@ struct CardView: View {
     /// Phases in which the card can show text at all.
     private var canHoldText: Bool {
         switch session.phase {
-        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned: false
+        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned, .saved: false
         default: true
         }
     }
@@ -110,7 +110,7 @@ struct CardView: View {
     private var showsText: Bool {
         guard preferences.showsText, session.hasRealText else { return false }
         switch session.phase {
-        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned: return false
+        case .idle, .discarded, .clipboard, .unconfirmed, .notCleaned, .saved: return false
         default: return true
         }
     }
@@ -162,6 +162,8 @@ private struct Strip: View {
                 .foregroundStyle(theme.accent)
             label(de("Mikrofon getrennt", en: "Microphone lost"))
             if wide { Spacer(minLength: 0) }
+        case .paused where session.isWritingSaved:
+            writing(de("Schreibt", en: "Writing"))
         case .idle, .starting, .listening, .paused:
             // While listening the moving bars say it; only a pause gets a word.
             // The word first in line for room: the wave gives way, never the word.
@@ -178,9 +180,7 @@ private struct Strip: View {
             // The long wave is laid out at the full width straight away.
             .clipped()
         case .finishing:
-            WritingDots()
-            label(session.isCleaning ? de("Räumt auf", en: "Cleaning up") : de("Schreibt", en: "Writing"))
-            if wide { Spacer(minLength: 0) }
+            writing(session.isCleaning ? de("Räumt auf", en: "Cleaning up") : de("Schreibt", en: "Writing"))
         case .failed(let message, let canRetry):
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 13, weight: .medium))
@@ -209,6 +209,12 @@ private struct Strip: View {
             .font(Typography.text(13, .semibold))
             .foregroundStyle(theme.accent)
             Spacer(minLength: 4)
+        case .saved:
+            Image(systemName: "waveform")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(theme.accent)
+            label(de("Aufnahme gesichert", en: "Recording saved"))
+            Spacer(minLength: 4)
         case .unconfirmed:
             label(de("Einfügen prüfen", en: "Check paste"))
             Button(de("Kopieren", en: "Copy"), action: session.copyUnconfirmed)
@@ -234,6 +240,14 @@ private struct Strip: View {
             label(de("Nicht aufgeräumt", en: "Not cleaned up"))
             Spacer(minLength: 4)
         }
+    }
+
+    /// How far a long recording is, which goes out in pieces, in its own words.
+    @ViewBuilder
+    private func writing(_ word: String) -> some View {
+        WritingDots()
+        label(session.progress.map { "\(word) \($0)" } ?? word)
+        if wide { Spacer(minLength: 0) }
     }
 
     private var microphone: some View {

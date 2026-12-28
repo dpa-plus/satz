@@ -11,9 +11,10 @@ extension NSAttributedString.Key {
 
 /// One dictation, from the first press of the shortcut to the paste.
 ///
-/// The audio is never cut by satz: in tests a piece cut mid-sentence came back
-/// with 18% wrong words, once in the wrong language. So everything said into
-/// one spot is one recording. Text appears when the microphone pauses; going
+/// The audio is not cut by satz as long as the provider takes it whole: in
+/// tests a piece cut mid-sentence came back with 18% wrong words, once in the
+/// wrong language (`LongRecording` has the one exception). So everything said
+/// into one spot is one recording. Text appears when the microphone pauses; going
 /// on at the same spot extends that recording and sends all of it again, so
 /// the model always hears the whole thing. Clicking somewhere else in the text
 /// starts a new recording there, which is the user's choice of cut.
@@ -33,6 +34,9 @@ final class Session {
         case failed(String, canRetry: Bool)
         /// Just thrown away; "Rückgängig" is offered for a few seconds.
         case discarded
+        /// Closed without its text: the recording is on disk, and the menu
+        /// and the history offer it again.
+        case saved
         /// Pasting was not possible, so the text waits on the clipboard.
         case clipboard
         /// Only a shortcut was observed. Offer Copy without guessing about
@@ -52,6 +56,11 @@ final class Session {
         /// False when `failure` is one that asking again cannot fix, such as
         /// a recording over the provider's upload limit.
         var retryHelps = true
+        /// Counts how often the start of `audio` was dropped (`freeze`), for
+        /// the file it is written to.
+        var take = 0
+        /// What came back for the pieces of a long recording.
+        var heard = HeardPieces()
     }
 
     private(set) var phase: Phase = .idle
@@ -64,6 +73,18 @@ final class Session {
     private(set) var levels = Array(repeating: Float(0), count: 32)
     /// Recordings on their way to the provider.
     private(set) var inFlight: Set<Int> = []
+    /// Pieces of long recordings that are back, and how many there are.
+    private var pieces: [Int: (done: Int, of: Int)] = [:]
+    /// "2/4" while a recording is on its way in pieces: half an hour takes a
+    /// minute or two, and should not look stuck.
+    var progress: String? {
+        let long = pieces.values.filter { $0.of > 1 }
+        guard !long.isEmpty else { return nil }
+        return "\(long.map(\.done).reduce(0, +))/\(long.map(\.of).reduce(0, +))"
+    }
+    /// The card was opened for a saved recording, and its text is on the way.
+    var isWritingSaved: Bool { phase == .paused && cameFromDisk && !inFlight.isEmpty }
+    private var cameFromDisk = false
     /// Changes whenever the text does, so the card re-measures.
     private(set) var textVersion = 0
     /// Counts only satz's own changes to the text, not the user's typing.
@@ -133,6 +154,8 @@ final class Session {
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private let history: History
     @ObservationIgnored private let discarded: Discarded
+    @ObservationIgnored private let recordings: Recordings?
+    @ObservationIgnored private var writingDown: Task<Void, Never>?
 
     @ObservationIgnored private var segments: [Int: Segment] = [:]
     @ObservationIgnored private var activeID: Int?
@@ -195,7 +218,8 @@ final class Session {
     @ObservationIgnored private var escape: HotKey?
     @ObservationIgnored private var breathing: Task<Void, Never>?
 
-    init(preferences: Preferences, history: History, discarded: Discarded) {
+    init(preferences: Preferences, history: History, discarded: Discarded, recordings: Recordings? = nil) {
+        self.recordings = recordings
         self.preferences = preferences
         self.history = history
         self.discarded = discarded
@@ -206,7 +230,7 @@ final class Session {
     /// The shortcut went down.
     func press() {
         switch (preferences.triggerMode, phase) {
-        case (_, .idle), (_, .discarded), (_, .clipboard), (_, .unconfirmed), (_, .notCleaned): begin()
+        case (_, .idle), (_, .discarded), (_, .clipboard), (_, .unconfirmed), (_, .notCleaned), (_, .saved): begin()
         case (.tap, .listening), (.tap, .paused): finish()
         // Pressed again while the microphone is still opening (a slow
         // Bluetooth headset takes a second): kept, and done once it is open.
@@ -214,7 +238,8 @@ final class Session {
         case (.tap, .starting): finishWhenOpen = true
         case (_, .failed(_, let canRetry)):
             // Retry sends the same audio. The shortcut starts fresh, with
-            // the failed recording still available under Restore discarded.
+            // the failed recording kept on disk (or, where that failed, under
+            // Restore discarded).
             if canRetry && transcriptionFailed {
                 guard canBegin() else { return }
                 discard()
@@ -277,10 +302,22 @@ final class Session {
     func discard() {
         switch phase {
         case .idle: return
-        case .discarded, .clipboard, .unconfirmed, .notCleaned:
+        case .discarded, .clipboard, .unconfirmed, .notCleaned, .saved:
             close()
             return
         default: break
+        }
+        // One that could not be transcribed is not thrown away by closing the
+        // card. It went where every discarded one goes, into memory and until
+        // the next one: half an hour of talking was lost that way.
+        if recordings?.isKept == true, isOnDisk() {
+            Log.note("closed while \(phase), the recording is kept")
+            stopEverything()
+            reset()
+            recordings?.release()
+            phase = .saved
+            closeLater(after: .seconds(5))
+            return
         }
         // What was said is kept too, also the part still in the microphone:
         // while listening, everything since the last pause is only there.
@@ -307,6 +344,8 @@ final class Session {
         reset()
         let hasContent = !snapshot.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || snapshot.segments.values.contains { !$0.audio.isEmpty }
+        // What could not be saved whole is still better than nothing.
+        if recordings?.isKept == true { recordings?.release() } else { recordings?.forget() }
         guard hasContent else {
             close()
             return
@@ -325,13 +364,14 @@ final class Session {
     /// Whether a discarded dictation can come back now: not over one that is
     /// still going.
     var canRestore: Bool {
-        canBegin() && (phase == .idle || phase == .discarded || phase == .clipboard || phase == .unconfirmed || phase == .notCleaned)
+        canBegin() && (phase == .idle || phase == .discarded || phase == .clipboard || phase == .unconfirmed || phase == .notCleaned || phase == .saved)
     }
 
     /// Brings a discarded dictation back, paused, from the card or the menu.
     /// - Parameter keepingOrigin: the card's own Undo goes back to where it
     ///   was started; "Zurückholen" from the menu pastes where the user is now.
-    func restore(_ snapshot: Discarded.Snapshot, keepingOrigin: Bool = false) {
+    /// - Parameter recording: the saved one the snapshot was made from.
+    func restore(_ snapshot: Discarded.Snapshot, keepingOrigin: Bool = false, recording: Recordings.Loaded? = nil) {
         guard canRestore else { return }
         closingLater?.cancel()
         stopEverything()
@@ -354,13 +394,62 @@ final class Session {
         if let activeID, markerRange(activeID) == nil {
             self.activeID = newSegment(at: text.length)
         }
+        if let recording { recordings?.resume(recording) } else { recordings?.begin(app: origin?.localizedName) }
         phase = .paused
         onOpen()
         breathe()
+        writeDown()
         // Anything that was on its way when it was thrown away goes again.
         for (id, segment) in segments where segment.audio.count > segment.transcribed {
             send(id)
         }
+    }
+
+    /// A recording from the list, back on the card and on its way to the
+    /// provider in use now. Its text waits there, like a restored one's, for
+    /// the shortcut: a minute later nobody knows which field it would hit.
+    func open(_ saved: RecordingStore.Saved) {
+        guard canRestore, let recordings else { return }
+        Task {
+            guard let loaded = await recordings.load(saved), canRestore else { return }
+            Log.note(String(format: "saved recording opened, %.1f s", saved.seconds))
+            restore(Self.snapshot(of: loaded), recording: loaded)
+            cameFromDisk = true
+            let token = sessionToken
+            while let next = sends.values.first {
+                await next.value
+                guard token == sessionToken else { return }
+            }
+            // Nobody pressed anything yet, so nothing else would say it.
+            guard phase == .paused, let failure = segments.values.compactMap(\.failure).first else { return }
+            fail(failure)
+        }
+    }
+
+    private static func snapshot(of loaded: Recordings.Loaded) -> Discarded.Snapshot {
+        let text = NSMutableAttributedString()
+        for run in loaded.draft.runs {
+            if let id = run.marker {
+                text.append(marker(for: id))
+            } else {
+                var attributes = textAttributes
+                if let id = run.segment { attributes[.satzSegment] = id }
+                text.append(NSAttributedString(string: run.text, attributes: attributes))
+            }
+        }
+        var segments: [Int: Segment] = [:]
+        for saved in loaded.draft.segments {
+            let audio = loaded.audio[saved.id] ?? []
+            let take = saved.file.split(separator: "-").last.flatMap { Int($0.dropLast(4)) } ?? 0
+            segments[saved.id] = Segment(audio: audio, transcribed: min(saved.transcribed, audio.count), take: take)
+        }
+        // A spot nothing was said into yet has no file, but the next words go
+        // there: without its recording they would be dropped.
+        for id in loaded.draft.runs.compactMap(\.marker) + [loaded.draft.activeID].compactMap({ $0 }) where segments[id] == nil {
+            segments[id] = Segment()
+        }
+        return Discarded.Snapshot(text: text, segments: segments, activeID: loaded.draft.activeID, nextID: loaded.draft.nextID,
+                                  origin: nil, preview: loaded.draft.text)
     }
 
     /// "Nochmal" after a failure.
@@ -390,7 +479,7 @@ final class Session {
     /// The user is about to change `range`. False refuses the change.
     func userWillEdit(_ range: NSRange) -> Bool {
         switch phase {
-        case .finishing, .discarded, .clipboard, .unconfirmed, .notCleaned, .idle: return false
+        case .finishing, .discarded, .clipboard, .unconfirmed, .notCleaned, .saved, .idle: return false
         default: break
         }
         // The placeholders are satz's, not part of the text, and typing
@@ -436,9 +525,11 @@ final class Session {
             LocalModels.shared.warmUp(preferences.model, language: preferences.spokenLanguage)
         }
         activeID = newSegment(at: 0)
+        recordings?.begin(app: origin?.localizedName)
         Log.note("dictation started, for \(origin?.localizedName ?? "?")")
         onOpen()
         breathe()
+        writeDown()
         startRecording()
     }
 
@@ -584,6 +675,12 @@ final class Session {
             deliver(pendingDelivery.output, original: pendingDelivery.original, cleanup: pendingDelivery.cleanup)
             return
         }
+        // A saved recording was opened from satz's menu or window, minutes
+        // ago perhaps: the shortcut says where its text goes.
+        if cameFromDisk {
+            origin = Self.frontmostOtherApp() ?? origin
+            (originWindow, originField) = captureFocus(origin)
+        }
         let recorder = self.recorder
         self.recorder = nil
         let id = activeID
@@ -602,6 +699,8 @@ final class Session {
                 append(Array(samples.dropFirst(start)), to: id)
             }
             guard token == sessionToken else { return }
+            // All of it on disk before any of it is sent.
+            saveToDisk()
             for (id, segment) in segments where segment.audio.count > segment.transcribed || segment.failure != nil {
                 send(id)
             }
@@ -610,10 +709,13 @@ final class Session {
                 guard token == sessionToken else { return }
             }
             if let failure = segments.values.compactMap(\.failure).first {
-                // "Nochmal" only where the same audio can get through: a
-                // recording over the provider's limit never does.
-                transcriptionFailed = true
-                phase = .failed(failure, canRetry: !segments.values.contains { $0.failure != nil && !$0.retryHelps })
+                fail(failure)
+                // The next dictation was asked for while this one was being
+                // written: it starts, and this one waits on disk. It used to
+                // be forgotten, and the user talked to a card with an error.
+                guard startWhenDone, recordings?.isKept == true, isOnDisk() else { return }
+                discard()
+                begin()
                 return
             }
             // Spaces only: a line break at either end was said ("neue Zeile"),
@@ -629,6 +731,15 @@ final class Session {
             isCleaning = false
             deliver(result.text, original: output, cleanup: result)
         }
+    }
+
+    /// Something could not be transcribed. "Nochmal" only where the same audio
+    /// can get through: a recording over the provider's limit never does.
+    private func fail(_ failure: String) {
+        transcriptionFailed = true
+        recordings?.keep(because: failure)
+        phase = .failed(failure, canRetry: !segments.values.contains { $0.failure != nil && !$0.retryHelps })
+        saveToDisk()
     }
 
     /// Pastes `output`, the cleaned text or the original. `cleanup` is nil
@@ -647,6 +758,9 @@ final class Session {
             let startNext = startWhenDone
             let seconds = Double(segments.values.map(\.audio.count).reduce(0, +)) / 16_000
             Log.note(String(format: "nothing heard in %.1f s of audio", seconds))
+            // A minute or more was meant to be something: the level that
+            // counts as speech may be wrong about a quiet microphone.
+            if seconds >= 60 { recordings?.release() } else { recordings?.forget() }
             reset()
             phase = .failed(de("Nichts gehört", en: "Nothing heard"), canRetry: false)
             closeLater(after: .seconds(3))
@@ -660,6 +774,7 @@ final class Session {
         let notCleaned = cleanup?.failure != nil
         if let deliverOverride {
             let startNext = startWhenDone
+            recordings?.forget()
             close()
             deliverOverride(output)
             // Test mode keeps its own history file, so this never reaches the user's.
@@ -708,6 +823,7 @@ final class Session {
             return
         }
         let startNext = startWhenDone
+        recordings?.forget()
         close()
         Log.note("paste: \(outcome == .pasted ? "confirmed" : outcome == .unconfirmed ? "unconfirmed" : "clipboard only") into \(origin?.localizedName ?? "?"), front was \(front), \(output.count) characters")
         history.add(output, app: origin?.localizedName, pasted: outcome == .pasted, original: original, cleanup: cleaned, pasteUnconfirmed: outcome == .unconfirmed)
@@ -779,6 +895,7 @@ final class Session {
 
         let audio = segment.audio
         let covered = audio.count
+        let heard = segment.heard
         let settings = preferences.transcriberSettings
         let rules = preferences.activeReplacements
         let provider = preferences.provider
@@ -802,10 +919,18 @@ final class Session {
                 // Silence is not uploaded: Whisper-class models make up an
                 // answer for it ("Vielen Dank."), and the room's sound is
                 // nobody else's business. The local models do the same.
-                let wav = await Task.detached { SpeechGate.hasSpeech(audio) ? WAVEncoder.encode(samples: audio, sampleRate: 16_000) : nil }.value
-                if let wav {
+                let threshold = await Task.detached { SpeechGate.threshold(for: audio) }.value
+                if let threshold {
                     do {
-                        result = .success(try await Transcriber(settings: settings).transcribe(wav: wav, apiKey: key))
+                        result = .success(try await Transcriber(settings: settings).transcribe(
+                            samples: audio, above: threshold, apiKey: key, heard: heard,
+                            progress: { [weak self] done, of in
+                                Task { @MainActor in
+                                    guard let self, token == self.sessionToken, self.sendCovers[id] == covered else { return }
+                                    self.pieces[id] = (done, of)
+                                }
+                            }
+                        ))
                     } catch {
                         result = .failure(error)
                     }
@@ -820,6 +945,7 @@ final class Session {
             inFlight.remove(id)
             sends[id] = nil
             sendCovers[id] = nil
+            pieces[id] = nil
             if sent {
                 Log.note(String(format: "sent %.1f s of audio, answer after %.1f s", Double(covered) / 16_000, Date().timeIntervalSince(started)))
             } else {
@@ -909,6 +1035,82 @@ final class Session {
         }
     }
 
+    // MARK: - On disk
+
+    /// How much talking a crash can cost.
+    @ObservationIgnored var writesEvery = Duration.seconds(5)
+
+    /// Writes the dictation down while the card is open.
+    private func writeDown() {
+        guard recordings != nil, writingDown == nil else { return }
+        writingDown = Task {
+            while !Task.isCancelled, phase != .idle {
+                try? await Task.sleep(for: writesEvery)
+                saveToDisk()
+            }
+            writingDown = nil
+        }
+    }
+
+    /// Brings the files up to what was said and written until now. Cheap when
+    /// little is new: only that is copied, and written off the main thread.
+    /// False when there was a moment it could not (see below).
+    @discardableResult
+    private func saveToDisk() -> Bool {
+        guard let recordings, recordings.current != nil else { return false }
+        var held = stopping
+        if let recorder, let activeID { held.append(Held(id: activeID, recorder: recorder, start: liveStart)) }
+        let pieces = segments.compactMap { id, segment -> Recordings.Piece? in
+            let live = held.filter { $0.id == id }.map { (recorder: $0.recorder, range: $0.start ..< max($0.start, $0.end ?? $0.recorder.sampleCount)) }
+            // One that has handed its audio over but whose task has not run
+            // yet: a moment later it is in the segment, in its place.
+            guard live.allSatisfy({ $0.range.upperBound <= max($0.range.lowerBound, $0.recorder.sampleCount) }) else { return nil }
+            return Recordings.Piece(id: id, take: segment.take, transcribed: segment.transcribed,
+                                    count: segment.audio.count + live.map(\.range.count).reduce(0, +)) { wanted in
+                var samples = Array(segment.audio[min(wanted.lowerBound, segment.audio.count) ..< min(wanted.upperBound, segment.audio.count)])
+                var offset = segment.audio.count
+                for (recorder, range) in live {
+                    let from = max(wanted.lowerBound - offset, 0), to = min(wanted.upperBound - offset, range.count)
+                    if from < to { samples += recorder.samples(from: range.lowerBound + from, to: range.lowerBound + to) }
+                    offset += range.count
+                }
+                return samples
+            }
+        }
+        guard pieces.count == segments.count else { return false }
+        var runs: [RecordingStore.Draft.Run] = []
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+            let run = RecordingStore.Draft.Run(text: (text.string as NSString).substring(with: range),
+                                               segment: attributes[.satzSegment] as? Int, marker: attributes[.satzMarker] as? Int)
+            // Colours split a stretch too, while new text fades in.
+            if let last = runs.last, last.segment == run.segment, last.marker == run.marker {
+                runs[runs.count - 1].text += run.text
+            } else {
+                runs.append(run)
+            }
+        }
+        recordings.write(pieces, runs: runs, activeID: activeID, nextID: nextID)
+        return true
+    }
+
+    /// Whether all of the dictation is on disk; tried a second time from
+    /// memory when something did not get there.
+    private func isOnDisk() -> Bool {
+        guard let recordings else { return false }
+        guard saveToDisk() else { return false }
+        if recordings.isSafe { return true }
+        recordings.rewrite()
+        if saveToDisk(), recordings.isSafe { return true }
+        Log.note("recording could not be saved to disk")
+        return false
+    }
+
+    /// satz is quitting: what is on the card is offered at the next start.
+    func quitting() {
+        saveToDisk()
+        recordings?.flush()
+    }
+
     // MARK: - Segments
 
     private func newSegment(at location: Int) -> Int {
@@ -939,11 +1141,14 @@ final class Session {
         }
         segment.audio = Array(segment.audio.dropFirst(segment.transcribed))
         segment.transcribed = 0
+        segment.take += 1
+        segment.heard = HeardPieces()
         segments[id] = segment
         if sends[id] != nil {
             sends[id]?.cancel()
             sends[id] = nil
             sendCovers[id] = nil
+            pieces[id] = nil
             inFlight.remove(id)
             if !(id == activeID && phase == .listening) { send(id) }
         }
@@ -1101,6 +1306,7 @@ final class Session {
         for task in sends.values { task.cancel() }
         sends = [:]
         sendCovers = [:]
+        pieces = [:]
         inFlight = []
         tails = []
         tailing = []
@@ -1117,6 +1323,7 @@ final class Session {
         startWhenDone = false
         transcriptionFailed = false
         microphoneLost = false
+        cameFromDisk = false
         edit { text.setAttributedString(NSAttributedString()) }
         segments = [:]
         activeID = nil
@@ -1128,6 +1335,8 @@ final class Session {
         closingLater?.cancel()
         stopEverything()
         reset()
+        // Whatever was not said to be out or thrown away stays, in the list.
+        recordings?.release()
         origin = nil
         originWindow = nil
         originField = nil

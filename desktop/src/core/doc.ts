@@ -68,6 +68,13 @@ export class Doc {
     return copy
   }
 
+  /** What `runs` gave, as a text again. */
+  static fromRuns(runs: Run[]) {
+    const doc = new Doc()
+    for (const run of runs) doc.insert(doc.length, String(run.text ?? ''), { seg: Number(run.seg) || 0, mark: Number(run.mark) || 0 })
+    return doc
+  }
+
   setFrom(other: Doc) {
     this.chars = [...other.chars]; this.seg = [...other.seg]; this.mark = [...other.mark]
   }

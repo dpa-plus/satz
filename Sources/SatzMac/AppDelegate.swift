@@ -19,6 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         limit: preferences.historyLimit
     )
     private let discarded = Discarded()
+    /// In test mode next to the state file, like the history.
+    private lazy var recordings = Recordings(
+        folder: LaunchMode.current.stateFile.map { URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("recordings") }
+            ?? Recordings.standardFolder
+    )
     private let launchAtLogin = LaunchAtLogin()
     private lazy var setup = Setup(preferences: preferences)
 
@@ -118,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startAtLoginByDefault()
         }
 
-        session = Session(preferences: preferences, history: history, discarded: discarded)
+        session = Session(preferences: preferences, history: history, discarded: discarded, recordings: recordings)
         session.canBegin = { [weak self] in self?.updateState.canBeginDictation ?? true }
         updateState.canProceed = { [weak self] in self?.session.phase == .idle }
         watchUpdateSafety()
@@ -143,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             devControl = DevControl(session: session, card: card, stateFile: URL(fileURLWithPath: stateFile))
             devControl?.toggleEye = { [weak self] in self?.preferences.showsText.toggle() }
             devControl?.preferences = preferences
+            devControl?.recordings = recordings
             devControl?.cleanups = cleanups
             devControl?.spoken = { [weak self] in self?.preferences.spokenLanguage ?? .german }
             devControl?.use = { [weak self] model in
@@ -168,7 +174,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [unowned self] in
             AnyView(MainView(navigation: navigation, history: history, preferences: preferences, setup: setup,
                              shortcut: shortcut, launchAtLogin: launchAtLogin, models: models, cleanups: cleanups,
-                             updates: updateState))
+                             updates: updateState, recordings: recordings,
+                             canOpen: { [weak self] in self?.session.canRestore ?? false },
+                             open: { [weak self] in self?.session.open($0) }))
         }
         navigation.onChange = { [weak self] in self?.mainWindow.retitle() }
         setupWindow = AppWindow(title: de("satz einrichten", en: "Set up satz"), freshEachTime: true) { [unowned self] in
@@ -186,8 +194,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let target = Session.frontmostOtherApp()
             let place = FocusedField.capture(in: target)
             let canInsert = FocusedField.isEditable(in: target)
+            recordings.refresh()
             return AnyView(PopoverView(
-                history: history, discarded: discarded, setup: setup, shortcut: shortcut, preferences: preferences,
+                history: history, discarded: discarded, recordings: recordings, setup: setup, shortcut: shortcut, preferences: preferences,
                 actions: PopoverActions(
                     // Taken only when it can come back: taking it while
                     // dictating threw it away for good.
@@ -196,6 +205,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         guard let self, session.canRestore, let snapshot = discarded.take() else { return }
                         menuBar.close()
                         session.restore(snapshot)
+                    },
+                    transcribe: { [weak self] recording in
+                        guard let self, session.canRestore else { return }
+                        menuBar.close()
+                        session.open(recording)
                     },
                     openSetup: { [weak self] in self?.menuBar.close(); self?.setupWindow.show() },
                     openSettings: { [weak self] in self?.menuBar.close(); self?.show(.settings) },
@@ -318,6 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// back, not whichever app macOS picks.
     func applicationWillTerminate(_ notification: Notification) {
         mediaPause.quitting()
+        // Quit in the middle of a dictation, it is offered at the next start.
+        session?.quitting()
         // Quitting within a second of a paste: the user's clipboard is put
         // back now, not by a timer that will never run.
         Paster.restorePendingNow()
@@ -329,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         withObservationTracking {
             // The family is read too, so the dot takes a newly picked colour.
             _ = Look.shared.family
-            menuBar.needsAttention = !setup.isComplete || shortcut.status == .taken
+            menuBar.needsAttention = !setup.isComplete || shortcut.status == .taken || !recordings.saved.isEmpty
         } onChange: { [weak self] in
             Task { @MainActor in self?.watchAttention() }
         }

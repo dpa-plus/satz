@@ -7,16 +7,20 @@ import { de, setLanguage } from '../core/language'
 import { historyIssueText, type HistoryPersistenceResult } from '../core/history'
 import { isCleanupLevel, levelChange, trySample } from '../core/cleanup'
 import { chosenModel, cleanupBase, cleanupProviders, defaultCleanupProvider, isCleanupProvider, type CleanupProviderId } from '../core/cleanupProviders'
+import { transcribeLong, type HeardPieces } from '../core/longRecording'
 import { Session, type AudioSource } from '../core/session'
-import { keyPages, needsKey, providers, transcribe, type Provider } from '../core/transcriber'
+import { keyPages, longestRequest, needsKey, providers, settingsIdentity, transcribe, type Provider } from '../core/transcriber'
 import { localModelIds, offeredModels, toldLanguage } from '../core/localModels'
 import { DoubleTap } from '../core/trigger'
 import { decodeWAV, encodeWAV, resample } from '../core/wav'
+import { Doc } from '../core/doc'
 import { CardWindow } from './card'
 import { startKeyboard, type Keyboard } from './keyboard'
 import { makeDelivery } from './delivery'
 import { deliver, isWayland, leaveOnClipboard } from './paste'
 import { FileSource, MicHub, MicRecorder } from './recorder'
+import { RecordingFiles } from './recordings'
+import { savedTitle, savedWhy } from '../core/status'
 import { Store } from './store'
 import { MediaPause, systemPlayers } from './media'
 import { makeManualFetch } from './manualFetch'
@@ -221,15 +225,31 @@ async function start() {
   let cleanupLooking: CleanupProviderId | null = null
   let cleanupShowsInUse = false
 
+  // What was said and has no text yet, on disk. On Windows not in the roaming
+  // profile, like the models: half an hour of talking is 57 MB.
+  const recordings = new RecordingFiles(
+    path.join(process.platform === 'win32' && process.env.LOCALAPPDATA && !testMode ? path.join(process.env.LOCALAPPDATA, 'satz') : app.getPath('userData'), 'recordings'),
+    log, () => { refreshTray(); tellWindow('history:changed') })
+
+  /** Whole, or in pieces past what the provider takes in one request. */
+  function transcribeInCloud(samples: Float32Array, signal: AbortSignal, heard: HeardPieces, progress: (done: number, of: number) => void) {
+    const settings = store.transcriberSettings(), key = store.readKey() ?? ''
+    return transcribeLong(samples, {
+      ask: (piece, sharing) => transcribe({ ...settings, sharing }, encodeWAV(piece), key, manualFetch, signal),
+      longest: longestRequest(settings.provider), identity: settingsIdentity(settings), heard, progress, signal,
+    })
+  }
+
   const session = new Session({
+    recordings,
     // In test mode silence once the files run out: a test never records the room.
     makeSource: (): AudioSource => (testMode && flag('--test-audio') !== undefined ? new FileSource(testAudio.shift() ?? null) : new MicRecorder(hub)),
     // `signal`: thrown away, so the upload and its retries stop, and a local
     // model skips what of it is still queued.
-    transcribe: (samples, signal) => store.prefs.provider === 'local'
+    transcribe: (samples, signal, heard, progress) => store.prefs.provider === 'local'
       ? local.transcribe(samples, localModel(), store.transcriberSettings().vocabulary, store.spokenLanguage, toldLanguage(localModel(), store.prefs.toldLanguage, store.spokenLanguage), signal)
       // Electron's network stack: the system proxy and certificate store, which Node's ignores.
-      : transcribe(store.transcriberSettings(), encodeWAV(samples), store.readKey() ?? '', manualFetch, signal),
+      : transcribeInCloud(samples, signal, heard, progress),
     replacements: () => store.activeReplacements,
     // Said in the log too: a dictation refused for a missing key left no line there.
     missing: () => { const why = missing(); if (why) log(`dictation not started: ${why}`); return why },
@@ -287,6 +307,8 @@ async function start() {
         canEdit,
         editingSession: session.editingSession,
         editAcknowledged,
+        progress: session.progress,
+        writingSaved: session.isWritingSaved,
       })
     }, 16)
   }
@@ -299,6 +321,8 @@ async function start() {
     if (session.phase.kind !== lastPhase) {
       lastPhase = session.phase.kind
       refreshTray()
+      // Its Transcribe buttons wait while a dictation is under way.
+      if (recordings.saved.length > 0) tellWindow('history:changed')
       takeEscape(['starting', 'listening'].includes(lastPhase))
     }
   }
@@ -373,6 +397,14 @@ async function start() {
     const menu = Menu.buildFromTemplate([
       ...(problem ? [{ label: de(`Nicht bereit: ${problem}`, `Not ready: ${problem}`), click: openSettings }, { type: 'separator' as const }] : []),
       ...(store.persistenceIssue ? [{ label: historyIssueText(store.persistenceIssue, store.prefs.language).title, enabled: false }, { type: 'separator' as const }] : []),
+      ...(recordings.saved.length ? [
+        { label: de('Noch nicht transkribiert', 'Not transcribed yet'), enabled: false },
+        ...recordings.saved.slice(0, 4).map(saved => ({
+          label: de(`${savedTitle(saved, 'de')} transkribieren (${savedWhy(saved, 'de')})`, `Transcribe ${savedTitle(saved, 'en')} (${savedWhy(saved, 'en')})`),
+          enabled: session.canRestore, click: () => { void session.open(saved.id) },
+        })),
+        { type: 'separator' as const },
+      ] : []),
       ...(recent.length ? [{ label: de('Zuletzt (klicken zum Kopieren)', 'Recent (click to copy)'), enabled: false }, ...recent] : []),
       { label: de(`Ganzer Verlauf (${store.history.length})…`, `All history (${store.history.length})…`), click: openHistory },
       { type: 'separator' as const },
@@ -438,7 +470,19 @@ async function start() {
     tellWindow('history:changed')
     if (result?.status === 'failed') session.showHistoryWarning(result.issue)
   }
-  ipcMain.handle('history:get', () => ({ entries: store.history, limit: store.prefs.historyLimit, language: store.prefs.language, persistenceIssue: store.persistenceIssue }))
+  ipcMain.handle('history:get', () => ({ entries: store.history, limit: store.prefs.historyLimit, language: store.prefs.language, persistenceIssue: store.persistenceIssue,
+    recordings: recordings.saved.map(saved => ({ id: saved.id, title: savedTitle(saved, store.prefs.language), why: savedWhy(saved, store.prefs.language), text: Doc.fromRuns(saved.draft.runs).plain() })),
+    canTranscribe: session.canRestore }))
+  ipcMain.handle('recordings:transcribe', (_e, id: unknown) => { if (typeof id === 'string') void session.open(id) })
+  /** The folder of one in the list, never a path the page names. */
+  const savedFolder = (id: unknown) => { const saved = recordings.saved.find(s => s.id === id); return saved && recordings.folderOf(saved.id) }
+  // Into the Trash, not deleted: half an hour of talking is one slip of the hand away from the button beside it.
+  ipcMain.handle('recordings:trash', async (_e, id: unknown) => {
+    const folder = savedFolder(id)
+    try { if (folder) await shell.trashItem(folder) } catch (error) { log(`recording not moved to the Trash: ${(error as Error).message}`) }
+    recordings.refresh()
+  })
+  ipcMain.handle('recordings:show', (_e, id: unknown) => { const folder = savedFolder(id); if (folder) shell.showItemInFolder(path.join(folder, 'dictation.json')) })
   ipcMain.handle('history:remove', (_e, id: string) => { const result = store.removeHistory(id); historyChanged(result); return result })
   ipcMain.handle('history:copy', (_e, text: string) => { clipboard.writeText(nativeClipboardText(text)) })
   ipcMain.handle('history:set-limit', (_e, limit: number) => { const result = store.setHistoryLimit(limit); historyChanged(result); return result })
@@ -536,6 +580,8 @@ async function start() {
     event.preventDefault()
     if (quitting) return
     quitting = true
+    // Quit in the middle of a dictation, it is offered at the next start.
+    session.quitting()
     void Promise.allSettled([mediaPause.quitting(), deliverInto.drain().finally(flushHandback)]).finally(() => {
       readyToQuit = true
       try { keyboard?.stop() } finally { app.quit() }
@@ -765,6 +811,8 @@ function startDevControl(port: number, session: Session, card: CardWindow, deliv
       case 'undo': session.undoDiscard(); break
       case 'restore': session.restoreLast(); break
       case 'retry': session.retry(); break
+      // The newest recording without a text, as its Transcribe button does.
+      case 'transcribe': if (session.deps.recordings instanceof RecordingFiles && session.deps.recordings.saved[0]) void session.open(session.deps.recordings.saved[0].id); break
       case 'eye': store.update({ showsText: !store.prefs.showsText }); break
       case 'caret': session.userMovedCaret(Number(url.searchParams.get('at'))); break
       case 'picture': {
@@ -805,6 +853,8 @@ function startDevControl(port: number, session: Session, card: CardWindow, deliv
           window: card.window.getBounds(),
           visible: card.window.isVisible(),
           discarded: session.discarded?.preview ?? null,
+          progress: session.progress,
+          recordings: session.deps.recordings instanceof RecordingFiles ? session.deps.recordings.saved.map(s => ({ seconds: s.seconds, failure: s.draft.failure ?? null })) : [],
           historyPersistenceIssue: store.persistenceIssue,
           ...cleanup.state(),
         }

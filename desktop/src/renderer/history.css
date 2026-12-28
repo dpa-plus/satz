@@ -23,3 +23,13 @@ input.search { width: 100%; padding: 9px 12px; }
 .entry:hover .copy-icon { color: var(--ink); }
 .quiet { color: var(--secondary); font-size: 15px; }
 footer { color: var(--secondary); font-size: 13px; }
+/* Recordings without a text yet, above the history. */
+.saved-recordings h2 { font-size: 14px; margin: 0 0 6px 10px; }
+.saved-recordings .box { padding: 4px; max-height: 190px; overflow-y: auto; }
+.saved { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+.saved .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.saved .title { font-size: 15px; }
+.saved .meta { color: var(--secondary); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved .link { border: none; padding: 2px 4px; color: var(--secondary); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; flex-shrink: 0; }
+.saved .link:hover, .saved .link:focus-visible { color: var(--ink); }
+.saved .accent { flex-shrink: 0; }

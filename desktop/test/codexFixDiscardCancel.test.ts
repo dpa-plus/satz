@@ -198,7 +198,10 @@ test('F07: through the helper, an abandoned transcription still in the queue nev
 
 test('F07: main.ts hands the signal to both the local and the cloud transcriber', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.ts'), 'utf8')
-  assert.match(main, /transcribe: \(samples, signal\) =>/)
+  assert.match(main, /transcribe: \(samples, signal, heard, progress\) =>/)
   assert.match(main, /local\.transcribe\([^\n]*, signal\)/)
-  assert.match(main, /transcribe\(store\.transcriberSettings\(\), [^\n]*, signal\)/)
+  assert.match(main, /: transcribeInCloud\(samples, signal, /)
+  // Both to each request and to the pieces of a long recording not sent yet.
+  assert.match(main, /ask: \(piece, sharing\) => transcribe\([^\n]*, signal\)/)
+  assert.match(main, /transcribeLong\(samples, \{\n[^\n]*\n[^\n]*, signal,\n/)
 })

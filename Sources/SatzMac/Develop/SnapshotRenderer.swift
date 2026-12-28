@@ -68,6 +68,8 @@ enum SnapshotRenderer {
             ("setup-paste-keys-en", .english, { AnyView(setupSheet(.paste, trigger: keyTrigger).environment(\.theme, .dark)) }),
             ("history", .german, { AnyView(historySheet.environment(\.theme, .light)) }),
             ("history-en", .english, { AnyView(historySheet.environment(\.theme, .dark)) }),
+            ("history-saved", .german, { AnyView(historySheet(recordingsFixture).environment(\.theme, .light)) }),
+            ("history-saved-en", .english, { AnyView(historySheet(recordingsFixture).environment(\.theme, .dark)) }),
             ("setup-probe", .german, { AnyView(setupSheet(.probe).environment(\.theme, .light)) }),
             // The cleanup block alone, at full size: on, "Leicht", OpenRouter with an estimate.
             ("cleanup", .german, { AnyView(cleanupSheet(.light).environment(\.theme, .light)) }),
@@ -202,10 +204,13 @@ enum SnapshotRenderer {
         return history
     }
 
-    private static var historySheet: some View {
+    private static var historySheet: some View { historySheet(nil) }
+
+    private static func historySheet(_ recordings: Recordings?) -> some View {
         MainView(navigation: MainNavigation(), history: longHistory, preferences: preferences,
                  setup: Setup(hasKey: true, microphone: .allowed, canPaste: true), shortcut: shortcut,
-                 launchAtLogin: LaunchAtLogin(), models: ModelStore(folder: nil), cleanups: CleanupStore(folder: nil, speedsFile: nil))
+                 launchAtLogin: LaunchAtLogin(), models: ModelStore(folder: nil), cleanups: CleanupStore(folder: nil, speedsFile: nil),
+                 recordings: recordings)
     }
 
     private static var shortcut: Shortcut {
@@ -239,6 +244,7 @@ enum SnapshotRenderer {
             card(.finishing, text: text, cleaning: true)
             card(.failed("Keine Verbindung", canRetry: true), text: text)
             card(.discarded)
+            card(.saved)
             card(.clipboard)
             card(.unconfirmed)
             card(.notCleaned)
@@ -255,11 +261,23 @@ enum SnapshotRenderer {
         return discarded
     }
 
+    /// Half an hour the provider refused, and a short one satz was quit in.
+    private static var recordingsFixture: Recordings {
+        var long = RecordingStore.Draft(started: .now.addingTimeInterval(-5 * 60), app: "ChatGPT")
+        long.failure = de("Zeitüberschreitung", en: "Timed out")
+        var short = RecordingStore.Draft(started: .now.addingTimeInterval(-26 * 3600), app: "Mail")
+        short.runs = [.init(text: "Bitte schick mir die Unterlagen bis Freitag, und denk an die Rechnung.", segment: 1)]
+        return Recordings(folder: nil, saved: [.init(id: UUID(), draft: long, seconds: 1_873), .init(id: UUID(), draft: short, seconds: 42)])
+    }
+
     private static var menuSheet: some View {
         HStack(alignment: .top, spacing: 24) {
             PopoverView(history: history, discarded: Discarded(), setup: Setup(hasKey: true, microphone: .allowed, canPaste: true),
                         shortcut: shortcut, preferences: preferences, actions: PopoverActions())
             PopoverView(history: History(), discarded: Discarded(), setup: Setup(hasKey: true, microphone: .allowed, canPaste: true),
+                        shortcut: shortcut, preferences: preferences, actions: PopoverActions())
+            PopoverView(history: history, discarded: Discarded(), recordings: recordingsFixture,
+                        setup: Setup(hasKey: true, microphone: .allowed, canPaste: true),
                         shortcut: shortcut, preferences: preferences, actions: PopoverActions())
             PopoverView(history: history, discarded: discardedFixture,
                         setup: Setup(hasKey: true, microphone: .allowed, canPaste: false),

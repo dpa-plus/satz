@@ -1,4 +1,4 @@
-import { Session, type AudioSource, type CleanupOutcome } from '../src/core/session'
+import { Session, type AudioSource, type CleanupOutcome, type Recordings } from '../src/core/session'
 import { setLanguage } from '../src/core/language'
 
 setLanguage('en')
@@ -51,6 +51,8 @@ export function deferred<T = void>() {
 export interface Options {
   mode?: 'tap' | 'hold'
   transcribe?: (samples: Float32Array) => Promise<string>
+  /** Where dictations are written down; nowhere unless given. */
+  recordings?: Recordings
   deliver?: (text: string, cleanup?: CleanupOutcome) => Promise<{ pasted: boolean; reason?: string }>
   /** The cleanup model's stand-in, and whether cleanup is on (it is, when one is given). */
   cleanup?: (text: string) => Promise<{ text: string; outcome: string }>
@@ -73,6 +75,7 @@ export function setup(scripts: string[], options: Options = {}) {
   const session = new Session({
     makeSource: () => { const s = options.makeSource ? options.makeSource(sources.length) : new FakeSource(scripts[sources.length] ?? ''); sources.push(s); return s },
     transcribe: options.transcribe ?? (async samples => decode(samples)),
+    recordings: options.recordings,
     replacements: () => [],
     missing: () => null,
     endpointMissing: () => false,

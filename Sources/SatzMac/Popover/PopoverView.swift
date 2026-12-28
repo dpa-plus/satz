@@ -10,6 +10,7 @@ import SwiftUI
 struct PopoverView: View {
     let history: History
     let discarded: Discarded
+    var recordings: Recordings? = nil
     let setup: Setup
     let shortcut: Shortcut
     let preferences: Preferences
@@ -22,6 +23,11 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             problem
             HistoryStorageWarning(history: history)
+            // Above what is done: this is what still needs the user.
+            if let recordings, !recordings.saved.isEmpty {
+                SavedRecordings(recordings: recordings, shown: 2, canOpen: actions.canRestore(), open: actions.transcribe,
+                                all: actions.openHistory)
+            }
 
             if let latest = history.entries.first {
                 LatestCard(entry: latest, canInsert: actions.canInsert, insert: actions.insert)
@@ -29,7 +35,7 @@ struct PopoverView: View {
                 if history.entries.count > History.shownInMenu {
                     ShowAllRow(count: history.entries.count, open: actions.openHistory)
                 }
-            } else if discarded.last == nil && history.storageWarningTitle == nil {
+            } else if discarded.last == nil && history.storageWarningTitle == nil && recordings?.saved.isEmpty != false {
                 EmptyHint(trigger: preferences.trigger, mode: preferences.triggerMode)
             }
 
@@ -71,6 +77,8 @@ struct PopoverActions {
     var canRestore: () -> Bool = { true }
     /// Brings the last discarded dictation back into the card.
     var restore: () -> Void = {}
+    /// Brings a saved recording back into the card and sends it.
+    var transcribe: (RecordingStore.Saved) -> Void = { _ in }
     var openSetup: () -> Void = {}
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}

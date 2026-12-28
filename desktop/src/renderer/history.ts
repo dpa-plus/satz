@@ -12,7 +12,11 @@ const COPY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="
 const COPIED_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 /** `original`: as said, where cleanup changed it; `cleanup`: "ok" or why it failed, while cleanup was on. */
 interface Entry { id: string; text: string; date: string; pasted: boolean; original?: string; cleanup?: string }
-interface Info { entries: Entry[]; limit: number; language: 'de' | 'en'; persistenceIssue?: HistoryPersistenceIssue | null }
+interface Info { entries: Entry[]; limit: number; language: 'de' | 'en'; persistenceIssue?: HistoryPersistenceIssue | null
+  /** What was said and has no text yet: the provider refused it, or satz quit in the middle. */
+  recordings?: { id: string; title: string; why: string; text: string }[]
+  /** Not while dictating: there is one card. */
+  canTranscribe?: boolean }
 
 const app = document.getElementById('history-page')!
 let info: Info
@@ -73,6 +77,25 @@ function row(entry: Entry): HTMLElement {
   return el('div', { className: 'entry' }, copy, swap, remove, icon)
 }
 
+/** Above what is done: this is what still needs the user. */
+function savedRecordings(recordings: NonNullable<Info['recordings']>): HTMLElement {
+  const box = el('div', { className: 'box' })
+  for (const saved of recordings) {
+    const transcribe = el('button', { className: 'accent compact', textContent: t('Transkribieren', 'Transcribe'), disabled: info.canTranscribe === false,
+      title: info.canTranscribe === false ? t('Erst das laufende Diktat beenden', 'Finish the dictation under way first')
+        : t('Noch einmal senden, an den Anbieter von jetzt', 'Send it again, to the provider in use now') })
+    transcribe.onclick = () => satz.invoke('recordings:transcribe', saved.id)
+    const show = el('button', { className: 'link', textContent: t('Datei zeigen', 'Show file') })
+    show.onclick = () => satz.invoke('recordings:show', saved.id)
+    const trash = el('button', { className: 'link', textContent: t('Löschen', 'Delete'), title: t('In den Papierkorb legen', 'Move to Trash') })
+    trash.onclick = () => satz.invoke('recordings:trash', saved.id)
+    box.append(el('div', { className: 'saved', title: saved.text },
+      el('div', { className: 'what' }, el('span', { className: 'title', textContent: saved.title }), el('span', { className: 'meta', textContent: saved.why })),
+      show, trash, transcribe))
+  }
+  return el('section', { className: 'saved-recordings' }, el('h2', { textContent: t('Noch nicht transkribiert', 'Not transcribed yet') }), box)
+}
+
 function render() {
   const children: Node[] = []
 
@@ -83,6 +106,8 @@ function render() {
     banner.setAttribute('role', 'status')
     children.push(banner)
   }
+
+  if (info.recordings?.length) children.push(savedRecordings(info.recordings))
 
   if (info.entries.length > 0) {
     // Kept when the page is drawn again, with the cursor where it was.

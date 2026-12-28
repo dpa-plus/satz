@@ -6,7 +6,8 @@ import SatzKit
 /// Only listens when launched with `--dev-control <state file>`. Commands
 /// arrive as distributed notifications named `plus.dpa.satz.dev`, with the
 /// command as the object, prefixed with `@<state file>|` to reach one copy
-/// only: `press`, `release`, `mic`, `discard`, `undo`,
+/// only: `press`, `release`, `mic`, `discard`, `undo`, `retry`,
+/// `transcribe` (the newest saved recording),
 /// `caret:<index>` (as if clicked there), `field` (logs where the focused
 /// text field is), `dump`, which writes the card's
 /// phase and text to the state file, `picture`, which saves the live
@@ -48,6 +49,7 @@ final class DevControl {
     /// unless the test points it at one: the commands are how it does.
     var preferences: Preferences?
     var cleanups: CleanupStore?
+    var recordings: Recordings?
 
     init(session: Session, card: CardController, stateFile: URL) {
         self.session = session
@@ -88,6 +90,9 @@ final class DevControl {
         case "mic": session.toggleMicrophone()
         case "discard": session.discard()
         case "undo": session.undoDiscard()
+        case "retry": session.retry()
+        // The newest recording without a text, as its Transcribe button does.
+        case "transcribe": if let saved = recordings?.saved.first { session.open(saved) }
         case "dump": dump()
         case "eye": toggleEye()
         case "settings", "setup", "history", "menu", "close": open(command)
@@ -280,6 +285,8 @@ final class DevControl {
             "text": session.plainText(),
             "raw": session.text.string,
             "sending": session.inFlight.count,
+            "progress": Self.json(session.progress),
+            "recordings": (recordings?.saved ?? []).map { ["seconds": $0.seconds, "text": $0.draft.text, "failure": Self.json($0.draft.failure)] },
             "delivered": delivered,
             "window": card.frameDescription,
             "local": localState(),
