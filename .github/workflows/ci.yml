@@ -48,6 +48,7 @@ jobs:
         run: |
           (cd desktop && npm ci --ignore-scripts && node node_modules/electron/install.js)
           python3 scripts/e2e/paste.py dist/satz.app/Contents/MacOS/satz
+          python3 scripts/e2e/paste.py --cancel dist/satz.app/Contents/MacOS/satz
 
   desktop:
     name: Desktop (${{ matrix.os }})
@@ -80,7 +81,7 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update -q && sudo apt-get install -yq xvfb openbox dbus-x11 x11-utils > /dev/null
-          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "openbox & sleep 1; python3 scripts/e2e/paste.py desktop/node_modules/electron/dist/electron desktop"
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "openbox & sleep 1; python3 scripts/e2e/paste.py desktop/node_modules/electron/dist/electron desktop && python3 scripts/e2e/paste.py --cancel desktop/node_modules/electron/dist/electron desktop"
       - name: Paste into real windows (Windows)
         if: runner.os == 'Windows'
         working-directory: .
@@ -90,3 +91,4 @@ jobs:
         run: |
           python scripts/e2e/paste.py desktop/node_modules/electron/dist/electron.exe desktop
           python scripts/e2e/paste.py --no-helper --only editable,helper desktop/node_modules/electron/dist/electron.exe desktop
+          python scripts/e2e/paste.py --cancel desktop/node_modules/electron/dist/electron.exe desktop

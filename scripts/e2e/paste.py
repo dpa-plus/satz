@@ -15,9 +15,12 @@ keyboard for about a minute: do not type meanwhile.
 `--no-helper` hides PowerShell from satz on Windows, as company PCs do that
 block its scripts: the text must be pasted there all the same.
 
+`--cancel` checks what stays on the disk instead: nothing of a dictation the
+user cancels, all of one the provider refuses. It needs no keyboard.
+
 The transcription comes from a stand-in on this machine: no key, no cost.
 """
-import argparse, http.server, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, http.server, json, os, pathlib, platform, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MAC, WINDOWS = platform.system() == "Darwin", platform.system() == "Windows"
@@ -29,6 +32,7 @@ options = argparse.ArgumentParser()
 options.add_argument("satz", nargs="+")
 options.add_argument("--only", default="")
 options.add_argument("--no-helper", action="store_true")
+options.add_argument("--cancel", action="store_true")
 options = options.parse_args()
 
 work = pathlib.Path(tempfile.mkdtemp(prefix="satz-paste-")).resolve()
@@ -37,17 +41,20 @@ problems = []
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
-    said = 0
+    said, status, delay = 0, 200, 0
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
         Provider.said += 1
         answer = json.dumps({"text": f"Dictation number {Provider.said}, Grüße."}).encode()
-        self.send_response(200)
+        status = Provider.status
+        time.sleep(Provider.delay)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
+        # Nobody waits any more for the answer to a cancelled one.
+        try: self.end_headers(), self.wfile.write(answer)
+        except OSError: pass
 
     def log_message(self, *_): pass
 
@@ -84,16 +91,17 @@ class Satz:
             subprocess.run(["swiftc", "-O", str(ROOT / "scripts/e2e/satzdev.swift"), "-o", str(self.sender)], check=True)
             # A home of its own: no key of the user's is read, none is written.
             keys = work / "home/Library/Application Support/satz/keys"
-            keys.mkdir(parents=True)
+            keys.mkdir(parents=True, exist_ok=True)
             (keys / "custom").write_text("synthetic")
             arguments = ["--dev-control", str(self.state_file), "--test-audio", clips, "--test-paste",
                          "-provider", "custom", "-customBaseURL", address, "-models", "{custom = m;}", "-language", "en", "-cleansText", "NO", "-keepsOnClipboard", "NO"]
         else:
             data = work / "data"
-            (data / "keys").mkdir(parents=True)
+            (data / "keys").mkdir(parents=True, exist_ok=True)
             (data / "keys" / "custom").write_text("synthetic")
             (data / "preferences.json").write_text(json.dumps({"provider": "custom", "customBaseURL": address, "models": {"custom": "m"}, "language": "en", "historyLimit": 10}))
             arguments = [f"--user-data-dir={data}", "--no-sandbox", "--dev-control", str(SATZ_PORT), "--test-update", "current", "--test-audio", clips, "--test-paste"]
+        if options.cancel: arguments.remove("--test-paste")
         environment = os.environ | {"CFFIXED_USER_HOME": str(work / "home")}
         if options.no_helper: environment["PATH"] = os.pathsep.join(p for p in environment["PATH"].split(os.pathsep) if "powershell" not in p.lower())
         self.app = subprocess.Popen([*options.satz, *arguments], stdout=log, stderr=log, env=environment)
@@ -113,6 +121,12 @@ class Satz:
         return None
 
 
+    def quit(self):
+        self.app.terminate()
+        try: self.app.wait(5)
+        except subprocess.TimeoutExpired: self.app.kill()
+
+
 def stop(why=None):
     if why:
         log.flush()
@@ -120,10 +134,7 @@ def stop(why=None):
         print("\n".join((work / "satz.log").read_text(errors="replace").splitlines()[-60:]))
     try: get(TARGET_PORT, "quit")
     except OSError: pass
-    if satz:
-        satz.app.terminate()
-        try: satz.app.wait(5)
-        except subprocess.TimeoutExpired: satz.app.kill()
+    if satz: satz.quit()
     sys.exit(1 if why or problems else 0)
 
 
@@ -164,7 +175,70 @@ def check(kind, visible, times=2, change=None):
         if text.count(one) != 1: problem(f"{one!r} is there {text.count(one)} times")
 
 
+def check_cancel(server):
+    """What satz leaves on the disk, as the files it finds at its next start."""
+    global satz
+    folder = (work if MAC else work / "data") / "recordings"
+    def problem(text): problems.append(text); print(f"  PROBLEM: {text}")
+    def kept(): return sorted(json.loads((one / "dictation.json").read_text(encoding="utf8")).get("failure") or "running" for one in folder.iterdir() if (one / "dictation.json").exists()) if folder.exists() else []
+    def expect(what, phase, files, seconds=5):
+        if until("phase", seconds, lambda: satz.phase() == phase) is None: problem(f"{what}: the card says {satz.phase()}, not {phase}")
+        if until("files", seconds, lambda: kept() == sorted(files)) is None: problem(f"{what}: on the disk is {kept()}, not {sorted(files)}")
+        # Not back a moment later either: satz writes every five seconds.
+        time.sleep(5.5)
+        if kept() != sorted(files): problem(f"{what}, 5 s later: on the disk is {kept()}, not {sorted(files)}")
+        print(f"  {what}: {kept() or 'nothing on the disk'}")
+    def talk():
+        satz.say("press")
+        if until("listening", 5, lambda: satz.phase() == "listening") is None: return problem(f"satz does not listen but is {satz.phase()}")
+        if until("written", 8, lambda: "running" in kept()) is None: problem("nothing was written down while talking")
+
+    # What 0.5.1 left there: one cancelled, one nothing was heard in, one refused.
+    for failure, closed in (("Discarded", True), ("Nothing heard", True), ("Not understood", None)):
+        one = folder / (str(uuid.uuid4()).upper() if MAC else str(uuid.uuid4()))
+        one.mkdir(parents=True)
+        shutil.copy(ROOT / "Resources" / "speedtest.wav", one / "1-0.wav")
+        draft = {"started": 820000000 if MAC else "2026-12-28T12:00:00.000Z", "runs": [], "segments": [{"id": 1, "file": "1-0.wav", "transcribed": 0}], "activeID": None, "nextID": 2, "failure": failure}
+        (one / "dictation.json").write_text(json.dumps({k: v for k, v in (draft | {"closed": closed}).items() if v is not None or k == "activeID"}))
+    satz = Satz(server)
+    rest = ["Nothing heard", "Not understood"]
+    expect("after the update", "idle", rest, 15)
+
+    talk(); satz.say("discard")
+    expect("cancelled while talking", "idle", rest, 8)
+
+    talk(); satz.say("discard"); satz.say("undo")
+    if until("back", 5, lambda: satz.phase() == "paused" and kept() == sorted([*rest, "running"])) is None and until("written", 6, lambda: kept() == sorted([*rest, "running"])) is None: problem(f"Undo did not bring it back: {satz.phase()}, {kept()}")
+    satz.say("press")
+    expect("brought back with Undo and finished", "idle", rest)
+
+    Provider.delay = 3
+    said = Provider.said
+    talk(); satz.say("press")
+    if until("sent", 5, lambda: Provider.said > said) is None: problem("nothing was sent")
+    satz.say("discard")
+    expect("cancelled while writing", "idle", rest, 8)
+
+    Provider.delay, Provider.status = 0, 401
+    talk(); satz.say("press")
+    if until("refused", 5, lambda: satz.phase() == "failed") is None: problem(f"refused, but the card says {satz.phase()}")
+    satz.say("discard")
+    if until("saved", 2, lambda: satz.phase() == "saved") is None: problem(f"the card of a refused one says {satz.phase()} after ×")
+    if until("closed", 8, lambda: satz.phase() == "idle") is None: problem("the notice stays")
+    refused = [one for one in kept() if one not in rest]
+    if len(refused) != 1 or refused == ["running"]: problem(f"a refused one was not kept: {kept()}")
+    satz.quit()
+    satz = Satz(server)
+    expect("refused, closed and satz started again", "idle", [*rest, *refused])
+
+
 satz = None
+if options.cancel:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    check_cancel(server.server_port)
+    print("\nALL GOOD" if not problems else "\n" + "\n".join(["PROBLEMS:", *problems]))
+    stop("see above" if problems else None)
 # The first call on a fresh checkout also says that it downloads Electron.
 electron = subprocess.run(["node", "-p", "require('electron')"], cwd=ROOT / "desktop", capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
