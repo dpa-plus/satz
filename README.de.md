@@ -98,7 +98,8 @@ Sprich, tippe wieder zweimal, und der Text wird eingefügt. satz startet von sel
 | Das letzte Wort wird abgeschnitten | Das Mikrofon bleibt 400 ms nach deinem Stopp offen |
 | Zerstückeltes Audio verstümmelt Wörter | Die Cloud-Transkription bekommt die ganze Aufnahme. Nur was länger ist, als ein Anbieter auf einmal nimmt (7 bis 20 Minuten), geht in Teilen hin, geschnitten in den Pausen zwischen Sätzen; die Grenzen lokaler Modelle stehen weiter unten |
 | Es dreht sich endlos | Jede Anfrage hat ein Zeitlimit; ein Fehler bleibt mit *Nochmal* auf der Karte, und das sendet nur, was noch fehlt |
-| Eine abgebrochene Verbindung, ein Absturz oder eine Ablehnung verliert deine Sprache | Die Aufnahme wird beim Sprechen auf die Festplatte geschrieben und bleibt dort, bis ihr Text da ist. Was noch keinen Text hat, wartet im Menü und im Verlauf unter *Noch nicht transkribiert* |
+| Eine abgebrochene Verbindung, ein Absturz oder eine Ablehnung verliert deine Sprache | Die Aufnahme wird beim Sprechen auf die Festplatte geschrieben und bleibt dort, bis ihr Text da ist. Was nicht transkribiert werden konnte, wartet im Menü und im Verlauf unter *Noch nicht transkribiert* |
+| Aufnahmen, die du nicht wolltest, sammeln sich auf der Festplatte | Brichst du mit × oder Escape ab, wird die Aufnahme von der Festplatte gelöscht. *Rückgängig* auf der Karte oder *Zurückholen* im Menü bringt die letzte zurück, bis satz beendet wird |
 | Das Textfeld reagiert langsam | Auf dem Mac heißt *Einfügen prüfen*, dass keine App den Text innerhalb von 2,5 Sekunden übernommen hat. Er kann noch kommen, prüfe also zuerst das Feld. Fehlt der Text, klick auf *Kopieren* und füge ihn einmal ein. |
 | Du hast das Textfeld gewechselt | Wenn das System das Ziel meldet, prüft satz es vor dem Einfügen erneut. Lässt sich das ursprüngliche Ziel nicht wieder auswählen, bleibt der Text in der Zwischenablage. |
 | Du hattest schon etwas kopiert | Nach dem Einfügen kommt der vorherige Inhalt zurück, sofern du inzwischen nichts anderes kopiert hast und *Text in der Zwischenablage behalten* ausgeschaltet ist. |
@@ -291,4 +292,4 @@ Live-Tests sprechen mit einem echten Endpunkt und werden ohne Schlüssel übersp
 
 Der Quellcode von satz selbst steht unter MIT. Siehe [LICENSE](LICENSE). Gemacht von [DPA Plus](https://dpa.plus).
 
-Mitgelieferte Abhängigkeiten behalten ihre eigenen Lizenzen. Die Pakete für Windows x64 und Linux enthalten eine native Bibliothek unter GPL-3.0-or-later. Die Lizenzen, den Quellcode und die Bauanleitung findest du in den [Hinweisen zur mitgelieferten Software](Resources/Licenses/README.md) und im [zugehörigen Quellcode-Download](https://github.com/dpa-plus/satz/releases/download/v0.5.1/satz-0.5.1-source.tar.gz).
+Mitgelieferte Abhängigkeiten behalten ihre eigenen Lizenzen. Die Pakete für Windows x64 und Linux enthalten eine native Bibliothek unter GPL-3.0-or-later. Die Lizenzen, den Quellcode und die Bauanleitung findest du in den [Hinweisen zur mitgelieferten Software](Resources/Licenses/README.md) und im [zugehörigen Quellcode-Download](https://github.com/dpa-plus/satz/releases/download/v0.5.2/satz-0.5.2-source.tar.gz).

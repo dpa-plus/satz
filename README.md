@@ -98,7 +98,8 @@ Speak, tap twice again, and the text is inserted. satz starts on its own when yo
 | The last word gets cut off | The microphone stays open for 400 ms after you stop |
 | Chopped-up audio mangles words | Cloud transcription gets the whole recording. Only past what a provider takes at once (7 to 20 minutes) is it sent in parts, cut at pauses between sentences; the limits of local models are described further down |
 | It spins forever | Every request has a timeout; an error stays on the card with *Retry*, which only sends what is still missing |
-| A dropped connection, a crash or a refusal loses your speech | The recording is written to disk while you talk and stays there until its text is out. Anything without a text waits under *Not transcribed yet* in the menu and the history |
+| A dropped connection, a crash or a refusal loses your speech | The recording is written to disk while you talk and stays there until its text is out. What could not be transcribed waits under *Not transcribed yet* in the menu and the history |
+| Recordings you did not want pile up on your disk | Cancel with × or Escape and the recording is deleted from the disk. *Undo* on the card or *Restore* in the menu brings the last one back until satz quits |
 | A field is slow to paste | On Mac, *Check paste* means no app took the text within 2.5 seconds. It may still arrive, so check the field first. If the words are missing, click *Copy* on the card, then paste once. |
 | You changed fields | Where the system exposes the destination, satz checks it again before pasting. If the original target cannot be restored, the words stay on the clipboard. |
 | You already copied something | After pasting, satz restores the earlier clipboard if you have not copied something else and *Keep text on the clipboard* is off. |
@@ -290,4 +291,4 @@ Live tests talk to a real endpoint and are skipped without a key:
 
 The source code of satz itself is licensed under MIT. See [LICENSE](LICENSE). Made by [DPA Plus](https://dpa.plus).
 
-Bundled dependencies keep their own licenses. The packages for Windows x64 and Linux contain a native library under GPL-3.0-or-later. The licenses, the source code and the build instructions are in the [notes on bundled software](Resources/Licenses/README.md) and in the [corresponding source code download](https://github.com/dpa-plus/satz/releases/download/v0.5.1/satz-0.5.1-source.tar.gz).
+Bundled dependencies keep their own licenses. The packages for Windows x64 and Linux contain a native library under GPL-3.0-or-later. The licenses, the source code and the build instructions are in the [notes on bundled software](Resources/Licenses/README.md) and in the [corresponding source code download](https://github.com/dpa-plus/satz/releases/download/v0.5.2/satz-0.5.2-source.tar.gz).
