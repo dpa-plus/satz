@@ -87,7 +87,8 @@ private final class Desk {
         preferences.customBaseURL = "https://\(RefusingProvider.host)/v1"
         preferences.model = "m"
         preferences.usesReplacements = false
-        recordings = Recordings(folder: self.folder)
+        // Never the Trash of whoever runs the tests.
+        recordings = Recordings(folder: self.folder, trash: { try FileManager.default.removeItem(at: $0) })
         session = Session(preferences: preferences, history: history, discarded: discarded, recordings: recordings)
         session.takesEscape = false
         session.writesEvery = .milliseconds(50)
@@ -152,18 +153,20 @@ struct SavedRecordingTests {
         // This is what used to be the end of the first one.
         desk.microphones.last?.speak(1)
         desk.session.discard()
-        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [1, 3] })
-        #expect(desk.recordings.waiting.map(\.seconds) == [3])
+        // Cancelled, not refused: this one leaves nothing.
+        #expect(desk.session.phase == .discarded)
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [3] })
+        #expect(await eventually { desk.recordings.waiting.map(\.seconds) == [3] })
 
         Desk.provider([(200, "Alles da.")])
         desk.session.open(try #require(desk.recordings.waiting.first))
         #expect(await eventually { desk.session.plainText() == "Alles da." })
         #expect(desk.session.phase == .paused && desk.recordings.waiting.isEmpty)
         // Not gone before it is out.
-        #expect(await desk.onDisk().count == 2)
+        #expect(await desk.onDisk().count == 1)
         desk.session.press()
         #expect(await eventually { desk.delivered == ["Alles da."] })
-        #expect(await eventually { await desk.onDisk().map(\.seconds) == [1] })
+        #expect(await eventually { await desk.onDisk().isEmpty })
         #expect(RefusingProvider.requests == 1)
     }
 
@@ -245,30 +248,70 @@ struct SavedRecordingTests {
         desk.session.discard()
     }
 
-    @Test(arguments: [0.5, 3]) func closingTheCardKeepsWhatHasNoTextYetHoweverShort(seconds: Double) async throws {
+    // 29.12.2026: every dictation the user had changed their mind about was
+    // still on the disk, and stayed there.
+    @Test(arguments: [0.5, 3]) func cancellingLeavesNothingOnTheDiskAndUndoStillWorks(seconds: Double) async throws {
         let desk = Desk()
         defer { desk.clear() }
         Desk.provider([(200, "Doch gebraucht.")])
         await desk.talk(seconds)
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [seconds] })
         desk.session.discard()
-        #expect(desk.session.phase == .saved)
-        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [seconds] })
-        // Kept, but nothing that waits for the user (the dot on the icon).
-        #expect(desk.recordings.waiting.isEmpty && desk.recordings.lastClosed != nil)
+        #expect(desk.session.phase == .discarded)
+        #expect(await desk.onDisk().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: desk.folder.path).isEmpty)
+        #expect(desk.recordings.saved.isEmpty)
         #expect(RefusingProvider.requests == 0, "not sent either")
-        desk.session.discard()
-        desk.session.open(try #require(desk.recordings.saved.first))
+        desk.session.undoDiscard()
         #expect(await eventually { desk.session.plainText() == "Doch gebraucht." })
+        #expect(await eventually { await desk.onDisk().map(\.seconds) == [seconds] })
         desk.session.press()
         #expect(await eventually { desk.delivered == ["Doch gebraucht."] })
         #expect(await desk.onDisk().isEmpty)
     }
 
-    @Test func undoGoesOnInTheSameFiles() async throws {
+    @Test func cancellingWhileItIsWrittenLeavesNothingEither() async {
         let desk = Desk()
         defer { desk.clear() }
-        Desk.provider([(200, "Eins."), (200, "Eins und zwei.")])
+        Desk.provider([], otherwise: (200, "Zu spät."), delay: 0.3)
         await desk.talk(2)
+        desk.session.press()
+        #expect(await eventually { desk.session.phase == .finishing && RefusingProvider.requests == 1 })
+        desk.session.discard()
+        #expect(desk.session.phase == .discarded)
+        // The answer comes after all, to nobody.
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(await desk.onDisk().isEmpty)
+        #expect(desk.delivered.isEmpty && desk.recordings.saved.isEmpty)
+    }
+
+    @Test func whatEarlierVersionsKeptOfCancelledOnesGoesAndNothingElse() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("satz-saved-\(UUID().uuidString)", isDirectory: true)
+        let store = RecordingStore(folder: folder)
+        let reasons: [(String?, Bool?)] = [("Discarded", true), ("Verworfen", true), ("Nothing heard", true), ("Not understood", nil), (nil, nil)]
+        for (index, (failure, closed)) in reasons.enumerated() {
+            let id = UUID()
+            store.append([Float](repeating: 0.1, count: (index + 1) * 16_000), to: "1-0.wav", of: id)
+            var draft = RecordingStore.Draft(started: Date(timeIntervalSince1970: Double(index)), app: nil)
+            draft.segments = [.init(id: 1, file: "1-0.wav", transcribed: 0)]
+            draft.failure = failure
+            draft.closed = closed
+            store.write(draft, of: id)
+        }
+        store.flush()
+        let desk = Desk(folder: folder)
+        defer { desk.clear() }
+        #expect(await eventually { desk.recordings.saved.map(\.seconds) == [5, 4, 3] })
+        #expect(await desk.onDisk().map(\.seconds) == [5, 4, 3])
+    }
+
+    @Test func undoAfterAFailureGoesOnInTheSameFiles() async throws {
+        let desk = Desk()
+        defer { desk.clear() }
+        Desk.provider([(401, ""), (200, "Eins."), (200, "Eins und zwei.")])
+        await desk.talk(2)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
         desk.session.discard()
         let id = try #require(await desk.onDisk().first?.id)
         desk.session.undoDiscard()
@@ -287,8 +330,10 @@ struct SavedRecordingTests {
     @Test func undoAfterItsFilesWentToTheTrashWritesThemAgain() async throws {
         let desk = Desk()
         defer { desk.clear() }
-        Desk.provider([], otherwise: (200, "Eins."))
+        Desk.provider([(401, "")], otherwise: (200, "Eins."))
         await desk.talk(2)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
         desk.session.discard()
         let id = try #require(await desk.onDisk().first?.id)
         try FileManager.default.removeItem(at: desk.folder.appendingPathComponent(id.uuidString))
@@ -355,6 +400,8 @@ struct SavedRecordingTests {
         Desk.provider([], otherwise: (200, ""))
         await desk.talk(0)
         desk.microphones.last?.hush(3)
+        desk.session.press()
+        #expect(await eventually { desk.isFailed })
         desk.session.discard()
         #expect(await eventually { desk.recordings.saved.count == 1 })
         desk.session.open(try #require(desk.recordings.saved.first))

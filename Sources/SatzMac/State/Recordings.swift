@@ -6,10 +6,10 @@ import SatzKit
 /// one on the card, written down while the user talks, and those that could
 /// not be transcribed, which the menu and the history offer again.
 ///
-/// A dictation leaves the disk when its text is out, or when the user throws
-/// it away with nothing in it left to write. Whatever has no text yet stays,
-/// however short: × and Escape only close the card, and deleting a recording
-/// is a button of its own.
+/// A dictation leaves the disk when its text is out, or when the user cancels
+/// it (× or Escape). One that could not be transcribed stays, however short:
+/// closing its card is not cancelling it, and deleting it is a button of its
+/// own.
 @MainActor
 @Observable
 final class Recordings {
@@ -33,9 +33,9 @@ final class Recordings {
 
     /// Not transcribed yet, newest first; never the one on the card.
     private(set) var saved: [RecordingStore.Saved] = []
-    /// Those that failed or were interrupted. The rest the user closed.
+    /// Those that failed or were interrupted. In the rest nothing was heard.
     var waiting: [RecordingStore.Saved] { saved.filter { $0.draft.closed != true } }
-    /// The last one the user closed.
+    /// The last one nothing was heard in.
     var lastClosed: RecordingStore.Saved? { saved.first { $0.draft.closed == true } }
 
     @ObservationIgnored private let store: RecordingStore?
@@ -48,13 +48,26 @@ final class Recordings {
     @ObservationIgnored private var last: RecordingStore.Draft?
     /// The one the card let go of last, for Undo: it goes on in its files.
     @ObservationIgnored private var before: (id: UUID, isKept: Bool, base: RecordingStore.Draft, written: [String: Int])?
-    @ObservationIgnored private var openBase: RecordingStore.Draft?
+
+    @ObservationIgnored private let trash: (URL) throws -> Void
 
     /// nil writes nothing, for fixtures.
-    init(folder: URL?, saved: [RecordingStore.Saved] = []) {
+    init(folder: URL?, saved: [RecordingStore.Saved] = [],
+         trash: @escaping (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
         store = folder.map(RecordingStore.init)
+        self.trash = trash
         self.saved = saved
         refresh()
+        clearCancelled()
+    }
+
+    /// 0.5.0 and 0.5.1 kept what the user had cancelled as well. Into the
+    /// Trash, because the card had said "Recording saved".
+    private func clearCancelled() {
+        guard let store else { return }
+        Task {
+            for recording in await store.list() where recording.draft.wasCancelled && recording.id != current { delete(recording) }
+        }
     }
 
     /// Reads the list again: another copy of satz may have added to it, or
@@ -126,11 +139,10 @@ final class Recordings {
         base.closed = nil
     }
 
-    /// The user closed it, or nothing was heard in it: it stays, as one that
-    /// waits for nobody. One that failed keeps saying why.
+    /// Nothing was heard in it: it stays, as one that waits for nobody. One
+    /// that failed keeps saying why.
     func close(because reason: String) {
         guard current != nil, !isKept else { return }
-        openBase = base
         base.failure = reason
         base.closed = true
     }
@@ -144,9 +156,8 @@ final class Recordings {
     /// The card lets go of it; what is on disk stays and joins the list.
     func release() {
         guard let current else { return }
-        before = (current, isKept, openBase ?? base, written)
+        before = (current, isKept, base, written)
         self.current = nil
-        openBase = nil
         isKept = false
         written = [:]
         last = nil
@@ -169,7 +180,7 @@ final class Recordings {
         return true
     }
 
-    /// The text is out, or the user threw it away.
+    /// The text is out, or the user cancelled it.
     func forget() {
         guard let current else { return }
         store?.remove(current)
@@ -201,7 +212,7 @@ final class Recordings {
     func delete(_ recording: RecordingStore.Saved) {
         guard let store else { return }
         do {
-            try FileManager.default.trashItem(at: store.folder(of: recording.id), resultingItemURL: nil)
+            try trash(store.folder(of: recording.id))
             saved.removeAll { $0.id == recording.id }
         } catch {
             Log.note("recording not moved to the Trash: \(error.localizedDescription)")

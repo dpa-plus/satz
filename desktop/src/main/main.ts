@@ -408,9 +408,9 @@ async function start() {
       ...(recent.length ? [{ label: de('Zuletzt (klicken zum Kopieren)', 'Recent (click to copy)'), enabled: false }, ...recent] : []),
       { label: de(`Ganzer Verlauf (${store.history.length})…`, `All history (${store.history.length})…`), click: openHistory },
       { type: 'separator' as const },
-      // The last one closed before it had a text; the others are in the history.
+      // The last one nothing was heard in; the others are in the history.
       ...(session.canRestore ? recordings.saved.filter(s => s.draft.closed).slice(0, 1).map(saved => (
-        { label: de(`Verworfenes transkribieren (${savedTitle(saved, 'de')})`, `Transcribe discarded (${savedTitle(saved, 'en')})`), click: () => { void session.open(saved.id) } })) : []),
+        { label: de(`${savedTitle(saved, 'de')} transkribieren (${savedWhy(saved, 'de')})`, `Transcribe ${savedTitle(saved, 'en')} (${savedWhy(saved, 'en')})`), click: () => { void session.open(saved.id) } })) : []),
       ...(session.discarded && session.canRestore ? [{ label: de('Verworfenes zurückholen', 'Restore discarded'), click: () => session.restoreLast() }, { type: 'separator' as const }] : []),
       { label: de('Einstellungen…', 'Settings…'), click: openSettings },
       { label: de('Nach Updates suchen…', 'Check for updates…'), click: () => openWindow('history', true) },
@@ -486,6 +486,8 @@ async function start() {
     }
     recordings.refresh()
   }
+  // 0.5.0 and 0.5.1 kept what the user had cancelled as well. Into the Trash, because the card had said "Recording saved".
+  if (recordings.cancelled.length) void trashRecordings(recordings.cancelled.map(s => recordings.folderOf(s.id)))
   ipcMain.handle('recordings:trash', (_e, id: unknown) => trashRecordings([savedFolder(id)]))
   ipcMain.handle('recordings:trash-all', () => trashRecordings(recordings.saved.map(s => recordings.folderOf(s.id))))
   ipcMain.handle('recordings:show', (_e, id: unknown) => { const folder = savedFolder(id); if (folder) shell.showItemInFolder(path.join(folder, 'dictation.json')) })

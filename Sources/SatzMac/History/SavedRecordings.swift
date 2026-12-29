@@ -2,7 +2,7 @@ import SatzKit
 import SwiftUI
 
 /// What was said but not written yet: the provider refused it, satz quit in
-/// the middle, or the user closed the card. In the menu only what waits for
+/// the middle, or nothing was heard in it. In the menu only what waits for
 /// the user, above the history all of it, until it is transcribed or deleted.
 struct SavedRecordings: View {
     let recordings: Recordings

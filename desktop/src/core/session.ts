@@ -64,7 +64,7 @@ export interface Draft {
   nextID: number
   /** Why there is no text yet, in the words the card used. */
   failure?: string
-  /** The user closed it before there was a text: kept like the others, but nothing that waits for them. */
+  /** Nothing was heard in it: kept like the others, but nothing that waits for the user. */
   closed?: boolean
 }
 export interface SavedRecording { id: string; draft: Draft; seconds: number }
@@ -340,9 +340,9 @@ export class Session {
   }
 
   /**
-   * × and Escape. What has no text yet is kept as a recording, whatever its
-   * length; a text the user does not want is recoverable for a while: see
-   * undoDiscard and restore.
+   * × and Escape. The user changed their mind: the recording leaves the disk,
+   * and is recoverable for a while, from memory: see undoDiscard and restore.
+   * One that failed is not thrown away by closing the card.
    */
   discard() {
     const p = this.phase.kind
@@ -358,31 +358,28 @@ export class Session {
       if (segment) segment.audio = concat(segment.audio, piece.source.samples(piece.start, piece.end ?? piece.source.sampleCount))
     }
     const snapshot: Snapshot = { doc: this.doc.clone(), segments: kept, activeID: this.activeID, nextID: this.nextID, preview: this.doc.plain() }
-    // Closing the card does not throw away what has no text yet. It went into
-    // memory, until the next one: half an hour of talking was lost that way,
-    // to a provider that refused it or to one Escape too many.
+    // The user wanted this one, and the provider refused it: it stays. It went
+    // into memory, until the next one, and half an hour of talking was lost
+    // that way. Any other the user cancelled: kept as well, up to 0.5.1, those
+    // piled up on the disk for good.
     const recordings = this.deps.recordings, id = recordings?.currentID
-    const isUnwritten = [...kept.values()].some(s => s.audio.length > s.transcribed) && !this.isSlip([...kept.values()].map(s => s.audio))
-    if (recordings && id && (recordings.isKept || isUnwritten)) {
-      recordings.close(de('Verworfen', 'Discarded'))
-      if (this.isOnDisk()) {
-        this.log(`closed while ${p}, the recording is kept`)
-        this.stopEverything()
-        this.reset()
-        recordings.release()
-        this.justSaved = { snapshot, id }
-        this.phase = { kind: 'saved' }
-        this.changed()
-        this.closeLater(5000)
-        return
-      }
+    if (recordings && id && recordings.isKept && this.isOnDisk()) {
+      this.log(`closed while ${p}, the recording is kept`)
+      this.stopEverything()
+      this.reset()
+      recordings.release()
+      this.justSaved = { snapshot, id }
+      this.phase = { kind: 'saved' }
+      this.changed()
+      this.closeLater(5000)
+      return
     }
     this.log(`discarded while ${p}`)
     this.stopEverything()
     this.reset()
     // What could not be saved whole is still better than nothing.
-    if (this.deps.recordings?.isKept) this.deps.recordings.release()
-    else this.deps.recordings?.forget()
+    if (recordings?.isKept) recordings.release()
+    else recordings?.forget()
     const hasContent = snapshot.preview.trim() !== '' || [...kept.values()].some(s => s.audio.length > 0)
     if (!hasContent) return this.close()
     this.keepDiscarded(snapshot, this.generation)

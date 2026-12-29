@@ -300,9 +300,10 @@ final class Session {
         }
     }
 
-    /// The × button and Escape. What has no text yet is kept as a recording,
-    /// whatever its length; a text the user does not want is recoverable for a
-    /// while: see `undoDiscard` and `restore`.
+    /// The × button and Escape. The user changed their mind: the recording
+    /// leaves the disk, and is recoverable for a while, from memory: see
+    /// `undoDiscard` and `restore`. One that failed is not thrown away by
+    /// closing the card.
     func discard() {
         switch phase {
         case .idle: return
@@ -331,22 +332,19 @@ final class Session {
             origin: origin,
             preview: plainText()
         )
-        // Closing the card does not throw away what has no text yet. It went
-        // into memory, until the next one: half an hour of talking was lost
-        // that way, to a provider that refused it or to one Escape too many.
-        let isUnwritten = kept.values.contains { $0.audio.count > $0.transcribed } && !Self.isSlip(kept.values.map(\.audio))
-        if let recordings, let id = recordings.current, recordings.isKept || isUnwritten {
-            recordings.close(because: de("Verworfen", en: "Discarded"))
-            if isOnDisk() {
-                Log.note("closed while \(phase), the recording is kept")
-                stopEverything()
-                reset()
-                recordings.release()
-                justSaved = (snapshot, id)
-                phase = .saved
-                closeLater(after: .seconds(5))
-                return
-            }
+        // The user wanted this one, and the provider refused it: it stays. It
+        // went into memory, until the next one, and half an hour of talking
+        // was lost that way. Any other the user cancelled: kept as well, up
+        // to 0.5.1, those piled up on the disk for good.
+        if let recordings, let id = recordings.current, recordings.isKept, isOnDisk() {
+            Log.note("closed while \(phase), the recording is kept")
+            stopEverything()
+            reset()
+            recordings.release()
+            justSaved = (snapshot, id)
+            phase = .saved
+            closeLater(after: .seconds(5))
+            return
         }
         Log.note("discarded while \(phase)")
         stopEverything()

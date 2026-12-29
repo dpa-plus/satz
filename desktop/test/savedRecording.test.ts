@@ -44,17 +44,18 @@ test('a refused recording survives the next one being thrown away, and is writte
   assert.equal(d.recordings.saved[0].draft.failure, 'No connection')
   d.sources[1].say()
   d.session.discard() // this is what used to be the end of the first one
-  assert.equal(d.onDisk().length, 2)
+  assert.equal(phase(d.session), 'discarded')
+  assert.equal(d.onDisk().length, 1, 'cancelled, not refused: that one leaves nothing')
 
   d.online.is = true
   await d.session.open(d.recordings.waiting[0].id)
   assert.equal(phase(d.session), 'paused')
   assert.equal(d.session.plainText(), 'die ersten zwanzig minuten')
   assert.equal(d.recordings.waiting.length, 0)
-  assert.equal(d.onDisk().length, 2, 'not gone before it is out')
+  assert.equal(d.onDisk().length, 1, 'not gone before it is out')
   d.session.press(); await settle()
   assert.deepEqual(d.delivered, ['die ersten zwanzig minuten'])
-  assert.equal(d.onDisk().length, 1)
+  assert.equal(d.onDisk().length, 0)
 })
 
 test('× on a failed card keeps the recording; a second one only closes the notice', async () => {
@@ -78,14 +79,65 @@ test('Retry delivers and leaves nothing behind', async () => {
   assert.equal(d.onDisk().length + d.recordings.saved.length, 0)
 })
 
-test('closing the card keeps what has no text yet, however short, and Undo goes on in the same files', async () => {
-  const d = desk(['ja', ' und nein'])
+// 29.12.2026: every dictation the user had changed their mind about was still
+// on the disk, and stayed there.
+test('cancelling leaves nothing on the disk, and Undo still works', async () => {
+  const d = desk(['doch gebraucht'])
   d.online.is = true
   await talk(d, 0)
+  d.session.quitting() // written, as it is every few seconds
+  assert.equal(d.onDisk().length, 1)
+  d.session.discard()
+  assert.equal(phase(d.session), 'discarded')
+  assert.deepEqual(fs.readdirSync(d.folder), [])
+  assert.equal(d.recordings.saved.length, 0)
+  d.session.undoDiscard(); await settle()
+  assert.equal(d.session.plainText(), 'doch gebraucht')
+  d.session.quitting()
+  assert.equal(d.onDisk().length, 1)
+  d.session.press(); await settle()
+  assert.deepEqual(d.delivered, ['doch gebraucht'])
+  assert.equal(d.onDisk().length, 0)
+})
+
+test('cancelling while it is written leaves nothing either', async () => {
+  let answer!: () => void
+  const waiting = new Promise<void>(resolve => { answer = resolve })
+  const d = desk(['zu spät'], { transcribe: async samples => { await waiting; return decode(samples) } })
+  await talk(d, 0)
+  d.session.press(); await settle()
+  assert.equal(phase(d.session), 'finishing')
+  assert.equal(d.onDisk().length, 1)
+  d.session.discard()
+  assert.equal(phase(d.session), 'discarded')
+  answer(); await settle()
+  assert.deepEqual(d.delivered, [])
+  assert.deepEqual(fs.readdirSync(d.folder), [])
+})
+
+test('what earlier versions kept of cancelled ones is told apart from everything else', () => {
+  const folder = scratch()
+  const reasons: [string | undefined, boolean | undefined][] = [['Discarded', true], ['Verworfen', true], ['Nothing heard', true], ['Not understood', undefined], [undefined, undefined]]
+  reasons.forEach(([failure, closed], index) => {
+    const files = new RecordingFiles(folder)
+    files.begin()
+    if (closed) files.close(failure!)
+    else if (failure) files.keep(failure)
+    files.write([{ id: 1, take: 0, transcribed: 0, count: (index + 1) * 16_000, read: (a, b) => new Float32Array(b - a).fill(0.1) }], [], null, 2)
+    files.release()
+  })
+  const files = new RecordingFiles(folder)
+  assert.equal(files.saved.length, 5)
+  assert.deepEqual(files.cancelled.map(s => s.seconds).sort(), [1, 2])
+})
+
+test('Undo after a failure goes on in the same files', async () => {
+  const d = desk(['ja', ' und nein'])
+  await talk(d, 0)
+  d.session.press(); await settle()
   d.session.discard()
   assert.equal(phase(d.session), 'saved')
-  assert.deepEqual(d.recordings.saved.map(s => [s.draft.failure, s.draft.closed]), [['Discarded', true]])
-  assert.equal(d.recordings.waiting.length, 0, 'nothing that waits for the user')
+  d.online.is = true
   const id = d.recordings.saved[0].id
   d.session.undoDiscard(); await settle()
   assert.equal(d.session.plainText(), 'ja')
@@ -101,9 +153,10 @@ test('closing the card keeps what has no text yet, however short, and Undo goes 
 
 test('Undo after the files went to the Trash writes them again', async () => {
   const d = desk(['noch da'])
-  d.online.is = true
   await talk(d, 0)
+  d.session.press(); await settle()
   d.session.discard()
+  d.online.is = true
   fs.rmSync(d.recordings.folderOf(d.recordings.saved[0].id), { recursive: true })
   d.session.undoDiscard(); await settle()
   d.session.quitting()

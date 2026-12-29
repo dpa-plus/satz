@@ -43,9 +43,9 @@ struct PopoverView: View {
             if let snapshot = discarded.last, actions.canRestore() {
                 DiscardedRow(preview: snapshot.preview, restore: actions.restore)
             }
-            // The last one closed before it had a text; the others are in the history.
+            // The last one nothing was heard in; the others are in the history.
             if let closed = recordings?.lastClosed, actions.canRestore() {
-                DiscardedRow(preview: closed.draft.text.isEmpty ? closed.title : closed.draft.text) { actions.transcribe(closed) }
+                DiscardedRow(preview: closed.draft.text.isEmpty ? closed.title : closed.draft.text, symbol: "waveform") { actions.transcribe(closed) }
             }
 
             Rule()
@@ -123,6 +123,7 @@ private struct ProblemCard: View {
 /// The last dictation thrown away with ×, one click from coming back.
 private struct DiscardedRow: View {
     let preview: String
+    var symbol = "trash"
     let restore: () -> Void
     @Environment(\.theme) private var theme
 
@@ -130,7 +131,7 @@ private struct DiscardedRow: View {
         VStack(spacing: 6) {
             Rule()
             HStack(spacing: 10) {
-                Image(systemName: "trash")
+                Image(systemName: symbol)
                     .font(.system(size: 12, weight: .medium))
                 Text(preview.isEmpty ? de("Aufnahme ohne Text", en: "Recording without text") : preview)
                     .font(Typography.text(14))

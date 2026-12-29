@@ -14,9 +14,9 @@ import { encodeWAV } from '../core/wav'
  * One folder per dictation, readable only by the user like the history: the
  * audio as ordinary WAV files, which any player opens, and the text so far
  * with its placeholders beside them. A dictation leaves the disk when its text
- * is out, or when the user throws it away with nothing in it left to write.
- * Whatever has no text yet stays, however short: × and Escape only close the
- * card, and deleting a recording is a button of its own.
+ * is out, or when the user cancels it (× or Escape). One that could not be
+ * transcribed stays, however short: closing its card is not cancelling it, and
+ * deleting it is a button of its own.
  */
 const RATE = 16_000
 const HEADER = 44
@@ -31,8 +31,6 @@ interface Current {
   last: string
   damaged: boolean
   kept: boolean
-  /** `base` before the user closed it, for Undo. */
-  open?: Draft
 }
 
 export class RecordingFiles implements Recordings {
@@ -51,8 +49,10 @@ export class RecordingFiles implements Recordings {
 
   get isWriting() { return this.current !== null }
   get currentID() { return this.current?.id ?? null }
-  /** Those that failed or were interrupted. The rest the user closed. */
+  /** Those that failed or were interrupted. In the rest nothing was heard. */
   get waiting() { return this.saved.filter(s => !s.draft.closed) }
+  /** 0.5.0 and 0.5.1 kept what the user had cancelled as well. One that had failed kept its own reason. */
+  get cancelled() { return this.saved.filter(s => s.draft.closed && ['Verworfen', 'Discarded'].includes(s.draft.failure ?? '')) }
   get isKept() { return this.current?.kept === true }
 
   folderOf(id: string) { return path.join(this.folder, id) }
@@ -143,11 +143,10 @@ export class RecordingFiles implements Recordings {
     this.current.base = { ...this.current.base, failure, closed: undefined }
   }
 
-  /** The user closed it, or nothing was heard in it: it stays, as one that waits for nobody. One that failed keeps saying why. */
+  /** Nothing was heard in it: it stays, as one that waits for nobody. One that failed keeps saying why. */
   close(reason: string) {
     const now = this.current
     if (!now || now.kept) return
-    now.open = now.base
     now.base = { ...now.base, failure: reason, closed: true }
   }
 
@@ -171,14 +170,14 @@ export class RecordingFiles implements Recordings {
     if (!before || before.id !== id) return false
     this.release()
     this.before = null
-    this.current = { ...before, base: before.open ?? before.base, open: undefined, last: '' }
+    this.current = { ...before, last: '' }
     // Moved to the Trash in between, or never whole: written once more.
     if (!this.isSafe) this.rewrite()
     this.refresh()
     return true
   }
 
-  /** The user threw it away. */
+  /** The user cancelled it. */
   forget() {
     if (!this.current) return
     this.erase(this.current.id)

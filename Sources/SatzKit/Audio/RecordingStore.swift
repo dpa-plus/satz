@@ -49,8 +49,8 @@ public final class RecordingStore: @unchecked Sendable {
         public var nextID = 1
         /// Why there is no text yet, in the words the card used.
         public var failure: String?
-        /// The user closed it before there was a text: kept like the others,
-        /// but nothing that waits for them.
+        /// Nothing was heard in it: kept like the others, but nothing that
+        /// waits for the user.
         public var closed: Bool?
 
         public init(started: Date, app: String?) {
@@ -59,6 +59,10 @@ public final class RecordingStore: @unchecked Sendable {
         }
 
         public var text: String { runs.filter { $0.marker == nil }.map(\.text).joined() }
+
+        /// Cancelled by the user, in 0.5.0 or 0.5.1: later versions keep none
+        /// of those. One that had failed kept its own reason.
+        public var wasCancelled: Bool { closed == true && (failure == "Verworfen" || failure == "Discarded") }
     }
 
     public struct Saved: Identifiable, Equatable, Sendable {
@@ -148,7 +152,7 @@ public final class RecordingStore: @unchecked Sendable {
         }
     }
 
-    /// The text is out, or the user threw it away.
+    /// The text is out, or the user cancelled it.
     public func remove(_ id: UUID) {
         queue.async { [self] in
             damaged.remove(id)
